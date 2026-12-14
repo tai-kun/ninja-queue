@@ -1,0 +1,40 @@
+{
+  "name": "ninja-queue",
+  "version": "0.0.0",
+  "description": "Isomorphic TypeScript package for server and client.",
+  "homepage": "https://tai-kun.github.io/ninja-queue/",
+  "license": "MIT",
+  "repository": {
+    "url": "git+https://github.com/tai-kun/ninja-queue.git",
+    "directory": "packages/ninja-queue"
+  },
+  "files": [
+    "dist",
+    "src",
+    "package.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "vp -C .config pack"
+  },
+  "devDependencies": {
+    "@vitest/browser-playwright": "catalog:",
+    "@vitest/coverage-istanbul": "catalog:",
+    "@vitest/coverage-v8": "catalog:",
+    "playwright": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "readme": "README.md"
+}

@@ -1,0 +1,25 @@
+[tasks.test]
+description = "ブラウザーのテストを実行します。"
+run = [{ task = "test:browser" }, { task = "test:check" }]
+env = { CI = 1 }
+
+[tasks."test:browser"]
+description = "ブラウザー向けテストを実行します。"
+run = "pnpm exec vp test --config ./.config/vite.browser.config.ts"
+
+[tasks."test:coverage"]
+description = "カバレッジを取得します。"
+run = "pnpm exec vp test run --coverage --config ./.config/vite.browser.config.ts"
+env = { CI = 1 }
+
+[tasks."test:check"]
+description = "パッケージの静的検証を実行します。"
+run = "pnpm exec vp check"
+
+[tasks.check]
+description = "フォーマット・lint・型チェックを修復します。"
+run = "pnpm exec vp check --fix"
+
+[tasks.update]
+description = "個別の更新処理はありません。依存関係の更新はルートで実行します。"
+run = []

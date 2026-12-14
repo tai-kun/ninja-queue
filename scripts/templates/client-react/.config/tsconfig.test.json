@@ -1,0 +1,14 @@
+{
+  "extends": ["@tsconfig/strictest"],
+  "include": ["./global.d.ts", "../tests/**/*"],
+  "compilerOptions": {
+    "types": ["vite-plus/client", "vite-plus/test/matchers"],
+    "lib": ["DOM", "ES2020"],
+    "jsx": "react-jsx",
+    "noEmit": true,
+    "target": "es2020",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "erasableSyntaxOnly": true
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "name": "server",
+  "version": "0.0.0",
+  "description": "Node.js server-side TypeScript package.",
+  "homepage": "https://tai-kun.github.io/ninja-queue/",
+  "license": "MIT",
+  "repository": {
+    "url": "git+https://github.com/tai-kun/ninja-queue.git",
+    "directory": "packages/server"
+  },
+  "files": [
+    "dist",
+    "src",
+    "package.json",
+    "LICENSE",
+    "README.md"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "vp -C .config pack"
+  },
+  "devDependencies": {
+    "@vitest/coverage-v8": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "readme": "README.md"
+}

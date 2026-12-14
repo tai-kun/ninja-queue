@@ -1,0 +1,12 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./.config/tsconfig.json" },
+    { "path": "./packages/client" },
+    { "path": "./packages/client-react" },
+    { "path": "./packages/server" },
+    { "path": "./packages/server-client" },
+    { "path": "./packages/server-client-react" },
+    { "path": "./website" }
+  ]
+}
