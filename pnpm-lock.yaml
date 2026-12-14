@@ -73,6 +73,10 @@ importers:
         version: 1.9.0(@arethetypeswrong/core@0.18.5)(@astrojs/compiler-rs@0.5.3)(@types/node@24.19.4)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/browser@5.1.2)(@vitest/coverage-istanbul@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(@voidzero-dev/vite-plus-core@8.4.0(@arethetypeswrong/core@0.18.5)(@types/node@24.19.4)(jiti@2.7.0)(publint@0.3.25)(tsrs@7.1.0-beta.tsrs7)(typescript@7.0.2)(yaml@2.9.1))(jiti@2.7.0)(playwright@1.65.2)(publint@0.3.25)(typescript@7.0.2)(vitest@5.1.2)(yaml@2.9.1)
 
   packages/ninja-queue:
+    dependencies:
+      ninja-promise:
+        specifier: 0.0.5
+        version: 0.0.5
     devDependencies:
       '@vitest/browser-playwright':
         specifier: 'catalog:'
@@ -3806,6 +3810,9 @@ packages:
     resolution: {integrity: sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g==}
     engines: {node: '>= 0.4'}
 
+  maypromise@0.0.4:
+    resolution: {integrity: sha512-NhTqjMZsOZtLR+MHHMWxQxMapwRGYhqW82xBOXVL5529DnTHx4DFMBSezfquLkXaCHwm4sAxBYEglJ5vrdttfg==}
+
   mdast-util-find-and-replace@3.0.5:
     resolution: {integrity: sha512-of3wZLEBWpK8mSYy8wmKnwyxfUKjhCkXxGLz45DVBqfcahTP37LscCK+0oAZh+ReZ5OunPDkB2zdGMIxrojLhw==}
 
@@ -4029,6 +4036,9 @@ packages:
   neotraverse@1.0.2:
     resolution: {integrity: sha512-DLMUFnyCrRAncRJhDC2yNbSTcpEukp+nczID/na3XdIHQFokPveK69xel642cQHgUGszctsOSeCePqPpY25W6Q==}
     engines: {node: '>= 10'}
+
+  ninja-promise@0.0.5:
+    resolution: {integrity: sha512-3V5HtpPn+NB7/0Jr3eiRPa6a50a4q7IuIFtj2imssjpcVX0Pumy+YV36q1gLVS/Cs6CvYZLgIPIblHVHhjzLNw==}
 
   nlcst-to-string@4.0.0:
     resolution: {integrity: sha512-YKLBCcUYKAg0FNlOBT6aI91qFmSiFKiluk655WzPF+DDMA02qIyy8uiRqI8QXtcFpEvll12LpL5MXqEmAZ+dcA==}
@@ -8738,6 +8748,8 @@ snapshots:
 
   math-intrinsics@1.1.0: {}
 
+  maypromise@0.0.4: {}
+
   mdast-util-find-and-replace@3.0.5:
     dependencies:
       '@types/mdast': 4.0.4
@@ -9143,6 +9155,10 @@ snapshots:
       content-type: 2.1.0
 
   neotraverse@1.0.2: {}
+
+  ninja-promise@0.0.5:
+    dependencies:
+      maypromise: 0.0.4
 
   nlcst-to-string@4.0.0:
     dependencies:

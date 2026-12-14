@@ -3,7 +3,7 @@
   "include": ["./global.d.ts", "../src/**/*"],
   "compilerOptions": {
     "types": ["node"],
-    "lib": ["DOM", "ES2020"],
+    "lib": ["DOM", "ES2022"],
     "noEmit": true,
     "target": "es2020",
     "module": "esnext",

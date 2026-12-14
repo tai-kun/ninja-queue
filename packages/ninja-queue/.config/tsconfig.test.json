@@ -4,7 +4,7 @@
   "exclude": ["../tests/**/*.client.test.ts", "../tests/**/*.server.test.ts"],
   "compilerOptions": {
     "types": ["node", "vite-plus/client"],
-    "lib": ["DOM", "ES2020"],
+    "lib": ["DOM", "ES2022"],
     "noEmit": true,
     "target": "es2020",
     "module": "esnext",
