@@ -194,9 +194,6 @@ function swallowRejection(promise: Promise<unknown>): void {
   promise.catch(noop);
 }
 
-/**
- * 並列数制御つきの非同期タスクキューです。
- */
 export class NinjaQueue {
   #active: TaskRecord[] = [];
   #concurrency: number;
@@ -219,11 +216,6 @@ export class NinjaQueue {
   #trackingWaiters = false;
   #waiters: Set<Waiter> = new Set();
 
-  /**
-   * 新しいキューを作成します。
-   *
-   * @throws {RangeError} 設定値が不正な場合
-   */
   public constructor(options: NinjaQueueOptions = {}) {
     const {
       autoStart = true,
@@ -247,12 +239,6 @@ export class NinjaQueue {
     this.#paused = !autoStart;
   }
 
-  /**
-   * 一致するすべてのアクティブなタスクを中断し、新たに中断した件数を返します。
-   *
-   * @param reason 中断理由（省略時は `TaskAbortedError`）
-   * @throws 述語が例外を投げた場合、その例外を同期的に再送出します。
-   */
   public abort(matcher: TaskMatcher, reason?: unknown): number {
     const abortReason = reason === undefined ? new TaskAbortedError() : reason;
     let count = 0;
@@ -275,20 +261,10 @@ export class NinjaQueue {
     return count;
   }
 
-  /**
-   * すべてのアクティブなタスクを中断し、中断した件数を返します。
-   *
-   * @param reason 中断理由（省略時は `TaskAbortedError`）
-   */
   public abortAll(reason?: unknown): number {
     return this.abort(() => true, reason);
   }
 
-  /**
-   * タスクをキューに登録します。
-   *
-   * @throws {RangeError} `timeoutMs` または `conflictPolicy` が不正な場合
-   */
   public add<T>(fn: TaskFunction<T>, options: AddTaskOptions = {}): TaskPromise<T> {
     const { name, signal, priority = 0, timeoutMs, conflictPolicy } = options;
 
@@ -411,11 +387,6 @@ export class NinjaQueue {
     }
   }
 
-  /**
-   * `queued` 状態のタスクのみを中断し、中断した件数を返します。
-   *
-   * @param reason 中断理由（省略時は `TaskAbortedError`）
-   */
   public clearQueue(reason?: unknown): number {
     const abortReason = reason === undefined ? new TaskAbortedError() : reason;
     let count = 0;
@@ -438,11 +409,6 @@ export class NinjaQueue {
     return count;
   }
 
-  /**
-   * 現在のキューのスナップショットを返します。
-   *
-   * 状態が変化するまで同一のオブジェクトを返します。
-   */
   public getSnapshot(): QueueSnapshot {
     if (this.#snapshot === undefined) {
       this.#snapshot = this.#buildSnapshot();
@@ -451,11 +417,6 @@ export class NinjaQueue {
     return this.#snapshot;
   }
 
-  /**
-   * ライフサイクルイベントを購読します。
-   *
-   * 同じ関数を重複登録しても 1 件として扱われます。返された解除関数を呼び出すと、その登録が解除されます。
-   */
   public on<K extends keyof QueueEventMap>(event: K, listener: QueueEventMap[K]): () => void {
     let listeners = this.#eventListeners.get(event);
 
@@ -472,11 +433,6 @@ export class NinjaQueue {
     };
   }
 
-  /**
-   * 新規タスクの実行開始を一時停止します。
-   *
-   * 既に `running` のタスクは継続します。
-   */
   public pause(): void {
     if (this.#paused) {
       return;
@@ -487,9 +443,6 @@ export class NinjaQueue {
     this.#publish();
   }
 
-  /**
-   * 一時停止を解除し、待機中のタスクの起動を再開します。
-   */
   public resume(): void {
     if (!this.#paused) {
       return;
@@ -501,13 +454,6 @@ export class NinjaQueue {
     this.#pump();
   }
 
-  /**
-   * 最大並列数を変更します。
-   *
-   * 上限を引き上げた場合は待機中のタスクを即座に起動します。
-   *
-   * @throws {RangeError} 値が不正な場合
-   */
   public setConcurrency(concurrency: number): void {
     assertConcurrency(concurrency);
     if (concurrency === this.#concurrency) {
@@ -520,11 +466,6 @@ export class NinjaQueue {
     this.#pump();
   }
 
-  /**
-   * スナップショットが変化するたびに呼び出されるリスナーを登録します。
-   *
-   * 同じ関数を重複登録しても 1 件として扱われます。返された解除関数を呼び出すと、その登録が解除されます。
-   */
   public subscribe(listener: (snapshot: QueueSnapshot) => void): () => void {
     this.#subscribers.add(listener);
 
@@ -533,11 +474,6 @@ export class NinjaQueue {
     };
   }
 
-  /**
-   * `matcher` に一致するタスクがすべて終端状態になるまで待機します。
-   *
-   * @throws 述語が例外を投げた場合、その例外を同期的に再送出します。
-   */
   public wait(matcher: TaskMatcher, options: WaitOptions = {}): NinjaPromise<WaitSummary> {
     const { signal, includeFuture = false } = options;
 
@@ -626,9 +562,6 @@ export class NinjaQueue {
     return promise;
   }
 
-  /**
-   * 現在登録されている（または今後追加される）すべてのタスクが終端状態になるまで待機します。
-   */
   public waitAll(options: WaitOptions = {}): NinjaPromise<WaitSummary> {
     return this.wait(() => true, options);
   }
