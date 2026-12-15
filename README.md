@@ -2,7 +2,12 @@
 
 [ドキュメント](https://tai-kun.github.io/ninja-queue/)
 
-TypeScript パッケージを公開するための pnpm モノレポです。
+並列数制御、優先度、中断シグナル（`AbortSignal`）、タイムアウト、重複制御、およびスナップショット購読を備えた非同期タスクキューライブラリー `ninja-queue` のモノレポです。
+
+## ワークスペース構成
+
+- `packages/ninja-queue`: `ninja-queue` パッケージ本体です。Node.js 22 以上およびモダンブラウザー向けの ESM 専用ライブラリーです。
+- `website`: [Blume](https://github.com/tai-kun/blume) を用いたドキュメントサイトです。
 
 ## セットアップ
 
@@ -15,21 +20,22 @@ pnpm exec skills experimental_install
 pnpm exec playwright install --with-deps
 ```
 
-Node.js は 22.23.5 以上の 22 系、24.22.3 以上の 24 系、26.13.1 以上の 26 系、または 27 系以上が必要です（24 系を推奨）。
+Node.js は `22.23.5` 以上の 22 系、`24.22.3` 以上の 24 系、`26.13.1` 以上の 26 系、または 27 系以上が必要です（24 系を推奨）。
 
 ## 開発
 
 ```sh
 mise run test:check   # ルートの検証
-mise test             # 全パッケージのテスト（test:check を含む）
-mise check            # コードの自動修正とワークスペースの整列
-mise update           # 依存関係・ツール・スキルの更新
+mise test             # 全ワークスペースのテスト（test:check を含む）
+mise check            # コードの自動修正およびワークスペース定義の検証
 mise build            # 全パッケージのビルド
 mise web              # ドキュメントの開発サーバーを起動
+mise run audit        # 脆弱性および Node.js のセキュリティーパッチを監査
+mise update           # 依存関係、ツール、およびスキルを更新
 ```
 
 - カバレッジを取得する場合は、対象パッケージで `mise run test:coverage` を実行します。
-- パッケージを追加する場合は `mise create` を実行します。テンプレートは `scripts/templates/` にあり、引数は `mise create -- --help` で確認できます。
+- パッケージ単体のビルドや検証を行う場合は、`pnpm --filter ninja-queue run build` や `pnpm exec vp check`、`pnpm exec attw --pack packages/ninja-queue` を利用できます。
 
 ## リリース
 
@@ -65,17 +71,17 @@ Bun でのテストを有効にする手順は次のとおりです。
 
 2. **パッケージに `.config/vite.bun.config.ts` を作成する**
 
-   対象パッケージの `.config/vite.node.config.ts` を参考に `.config/vite.bun.config.ts` を作成します。複数ランタイムでカバレッジを出力する場合は、`coverage.reportsDirectory` を `./coverage/bun` のように分けてください（既存は `./coverage/node`・`./coverage/browser`）。`Bun.*` など Bun 固有の API を利用する場合は、`@types/bun` の追加と `tsconfig` の `types` 設定もあわせて行います。
+   対象パッケージの `.config/vite.node.config.ts` を参考に `.config/vite.bun.config.ts` を作成します。複数ランタイムでカバレッジを出力する場合は、`coverage.reportsDirectory` を `./coverage/bun` のように分けてください（既存は `./coverage/node` や `./coverage/browser` です）。`Bun.*` など Bun 固有の API を利用する場合は、`@types/bun` の追加および `tsconfig` の `types` 設定もあわせて行います。
 
 3. **ランタイム固有テストを追加する場合の除外設定（任意）**
 
-   `*.server.test.ts(x)` は Node.js・Bun 共通のサーバーテストとしてそのまま共有できます。特定のランタイムだけで実行するテスト（例: `*.bun.test.ts` や `*.node.test.ts`）を追加する場合は、他ランタイムの設定ファイルの `test.exclude` に除外パターンを追加してください。
+   `*.server.test.ts(x)` は Node.js および Bun 共通のサーバーテストとしてそのまま共有できます。特定のランタイムだけで実行するテスト（例: `*.bun.test.ts` や `*.node.test.ts`）を追加する場合は、他ランタイムの設定ファイルの `test.exclude` に除外パターンを追加してください。
 
-   - `.config/vite.node.config.ts`: `tests/**/*.bun.test.ts`（React 利用時は `.tsx` も）を `exclude` に追加
-   - `.config/vite.bun.config.ts`: `tests/**/*.client.test.ts` や `tests/**/*.node.test.ts` を `exclude` に追加
-   - `.config/vite.browser.config.ts`: `tests/**/*.bun.test.ts` や `tests/**/*.node.test.ts` を `exclude` に追加
+   - `.config/vite.node.config.ts`: `tests/**/*.bun.test.ts`（React 利用時は `.tsx` も）を `exclude` に追加します。
+   - `.config/vite.bun.config.ts`: `tests/**/*.client.test.ts` や `tests/**/*.node.test.ts` を `exclude` に追加します。
+   - `.config/vite.browser.config.ts`: `tests/**/*.bun.test.ts` や `tests/**/*.node.test.ts` を `exclude` に追加します。
 
-4. **ローカル実行・リリース時テスト用にパッケージの `.config/mise.toml` を更新する（任意）**
+4. **ローカル実行およびリリース時のテスト用にパッケージの `.config/mise.toml` を更新する（任意）**
 
    `ci.yml` は `.config/vite.bun.config.ts` を自動検出するため変更不要ですが、ローカルの `mise test` や `release.yml` でも Bun テストを実行する場合は、対象パッケージの `.config/mise.toml` にタスクを追加します。
 

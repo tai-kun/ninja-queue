@@ -1,9 +1,11 @@
-import { test, expect, describe } from "vite-plus/test";
+import { test, describe } from "vite-plus/test";
 
-import { NinjaQueue } from "../src/index.js";
+import { NinjaQueue, QueueClosedError } from "../src/index.js";
 
 describe("Node.js の未処理 Rejection", () => {
-  test("個別に await しない拒否タスクでも unhandledRejection を発生させない", async () => {
+  test("個別に await しない拒否タスクでも unhandledRejection を発生させない", async ({
+    expect,
+  }) => {
     // 準備
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown): void => {
@@ -43,6 +45,34 @@ describe("Node.js の未処理 Rejection", () => {
       });
       expect(unhandled).toStrictEqual([]);
       expect(queue.getSnapshot().isIdle).toBe(true);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  test("閉鎖中の add を未 await にしても unhandledRejection を発生させない", async ({ expect }) => {
+    // 準備
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    const queue = new NinjaQueue();
+    queue.close();
+
+    try {
+      // 実行
+      const closedPromise = queue.add(() => "closed");
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+
+      // 検証
+      expect(closedPromise.status).toBe("rejected");
+      if (closedPromise.status === "rejected") {
+        expect(closedPromise.reason).toBeInstanceOf(QueueClosedError);
+      }
+      expect(unhandled).toStrictEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }

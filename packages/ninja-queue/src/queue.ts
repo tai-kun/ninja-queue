@@ -1,6 +1,11 @@
 import { NinjaPromise } from "ninja-promise";
 
-import { TaskAbortedError, TaskIgnoredError, TaskTimeoutError } from "./errors.js";
+import {
+  QueueClosedError,
+  TaskAbortedError,
+  TaskIgnoredError,
+  TaskTimeoutError,
+} from "./errors.js";
 import type {
   TaskStatus,
   TaskContext,
@@ -21,7 +26,6 @@ let nextTaskSequence = 0;
 
 const MAX_PUBLISH_PASSES = 100;
 const MAX_REPLACE_ABORT_PASSES = 100;
-const MAX_TRACKED_RECORDS = 100;
 
 interface TaskRecord {
   readonly id: string;
@@ -32,6 +36,7 @@ interface TaskRecord {
   readonly fn: TaskFunction<unknown>;
   readonly context: TaskContext;
   readonly controller: AbortController;
+  readonly externalSignal: AbortSignal | undefined;
   readonly resolve: (value: unknown) => void;
   readonly reject: (reason?: unknown) => void;
   readonly timeoutMs: number | undefined;
@@ -68,18 +73,30 @@ interface TaskContextDraft {
 }
 
 interface Waiter {
-  readonly matcher: TaskMatcher;
-  readonly includeFuture: boolean;
-  readonly tracked: Map<string, TaskSnapshot>;
+  readonly pendingIds: Set<string>;
+  aborted: number;
+  fulfilled: number;
+  rejected: number;
+  total: number;
   readonly resolve: (summary: WaitSummary) => void;
   readonly reject: (reason?: unknown) => void;
   detachSignal: (() => void) | undefined;
   done: boolean;
-  ready: boolean;
 }
 
-function isTerminalStatus(status: TaskStatus): boolean {
-  return status === "fulfilled" || status === "rejected" || status === "aborted";
+function isRegExp(value: TaskMatcher): value is RegExp {
+  // oxlint-disable-next-line @nkzw/no-instanceof -- ブラウザー互換かつ Symbol.toStringTag による誤判定を避けるため instanceof を使用します。
+  return value instanceof RegExp;
+}
+
+function isSignalAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true;
+}
+
+function assertMatcher(matcher: TaskMatcher): void {
+  if (typeof matcher !== "string" && typeof matcher !== "function" && !isRegExp(matcher)) {
+    throw new TypeError("matcher must be a string, RegExp, or predicate function");
+  }
 }
 
 function assertConflictPolicy(policy: ConflictPolicy): void {
@@ -100,10 +117,24 @@ function assertMaxHistory(maxHistory: number): void {
   }
 }
 
+function assertPriority(priority: number): void {
+  if (!Number.isFinite(priority)) {
+    throw new RangeError("priority must be a finite number");
+  }
+}
+
 function assertTimeout(timeoutMs: number): void {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
     throw new RangeError("timeoutMs must be a finite number greater than or equal to 0");
   }
+}
+
+function normalizeMatcher(matcher: TaskMatcher): TaskMatcher {
+  if (isRegExp(matcher)) {
+    return new RegExp(matcher.source, matcher.flags);
+  }
+
+  return matcher;
 }
 
 function createTaskSnapshot(
@@ -148,26 +179,12 @@ function createTaskContext(id: string, name: string | undefined, signal: AbortSi
   return Object.freeze(context);
 }
 
-function createWaitSummary(tracked: Map<string, TaskSnapshot>): WaitSummary {
-  let aborted = 0;
-  let fulfilled = 0;
-  let rejected = 0;
-
-  for (const snapshot of tracked.values()) {
-    if (snapshot.status === "fulfilled") {
-      fulfilled += 1;
-    } else if (snapshot.status === "rejected") {
-      rejected += 1;
-    } else if (snapshot.status === "aborted") {
-      aborted += 1;
-    }
-  }
-
+function createWaitSummary(waiter: Waiter): WaitSummary {
   return {
-    total: tracked.size,
-    aborted,
-    rejected,
-    fulfilled,
+    total: waiter.total,
+    aborted: waiter.aborted,
+    rejected: waiter.rejected,
+    fulfilled: waiter.fulfilled,
   };
 }
 
@@ -194,8 +211,14 @@ function swallowRejection(promise: Promise<unknown>): void {
   promise.catch(noop);
 }
 
+/**
+ * 優先度制御、同時実行数制限、競合解決、中断、待機を備えた非同期タスクキューです。
+ *
+ * 病的な再入による無限ループやスタックオーバーフローを防ぐため、スナップショット配信（`publish`）および `conflictPolicy: "replace"` による中断の各処理にはそれぞれ 100 回の安全上限を設けています。
+ */
 export class NinjaQueue {
   #active: TaskRecord[] = [];
+  #closed = false;
   #concurrency: number;
   #defaultConflictPolicy: ConflictPolicy;
   #defaultTimeoutMs: number | undefined;
@@ -206,16 +229,20 @@ export class NinjaQueue {
   #lastPublished: QueueSnapshot | undefined = undefined;
   #maxHistory: number;
   #paused: boolean;
-  #pendingTrackedRecords: TaskRecord[] = [];
   #publishPending = false;
   #publishing = false;
   #pumping = false;
   #pumpSuspensions = 0;
   #snapshot: QueueSnapshot | undefined;
   #subscribers: Set<(snapshot: QueueSnapshot) => void> = new Set();
-  #trackingWaiters = false;
   #waiters: Set<Waiter> = new Set();
 
+  /**
+   * {@link NinjaQueue} インスタンスを生成します。
+   *
+   * @param options キューの初期化オプションです。
+   * @throws {RangeError} `concurrency`、`maxHistory`、`defaultTimeoutMs`、または `defaultConflictPolicy` が許容範囲外のときに送出します。
+   */
   public constructor(options: NinjaQueueOptions = {}) {
     const {
       autoStart = true,
@@ -239,7 +266,19 @@ export class NinjaQueue {
     this.#paused = !autoStart;
   }
 
+  /**
+   * マッチャーに一致するアクティブなタスクを中断します。
+   *
+   * 述語関数が投げた例外は同期的に伝播します。実行中に中断されたタスクの並列枠は、基になるタスク関数が settle するまで保持されます。
+   *
+   * @param matcher 中断対象を判定するタスク名、正規表現、または述語関数です。
+   * @param reason 中断理由です。省略時は {@link TaskAbortedError} を使用します。
+   * @returns 中断されたタスク数です。
+   * @throws {TypeError} `matcher` が文字列、`RegExp`、または関数でないときに送出します。
+   */
   public abort(matcher: TaskMatcher, reason?: unknown): number {
+    assertMatcher(matcher);
+    const normalizedMatcher = normalizeMatcher(matcher);
     const abortReason = reason === undefined ? new TaskAbortedError() : reason;
     let count = 0;
 
@@ -247,7 +286,10 @@ export class NinjaQueue {
 
     try {
       for (const record of this.#active.slice()) {
-        if (!this.#matches(matcher, record.snapshot)) {
+        if (record.status !== "queued" && record.status !== "running") {
+          continue;
+        }
+        if (!this.#matches(normalizedMatcher, record.snapshot)) {
           continue;
         }
         if (this.#abortTask(record, abortReason)) {
@@ -261,18 +303,44 @@ export class NinjaQueue {
     return count;
   }
 
+  /**
+   * アクティブなすべてのタスクを中断します。
+   *
+   * @param reason 中断理由です。省略時は {@link TaskAbortedError} を使用します。
+   * @returns 中断されたタスク数です。
+   */
   public abortAll(reason?: unknown): number {
     return this.abort(() => true, reason);
   }
 
+  /**
+   * タスクをキューへ追加し、結果を解決する {@link TaskPromise} を返します。
+   *
+   * 同期値を返すタスク関数でもマイクロタスクを経由して settle します。`close()` によりキューが閉鎖中の場合は {@link QueueClosedError} で拒否される {@link TaskPromise} を返します。`conflictPolicy: "replace"` が再入して古いタスクが増え続ける場合、中断パスは最大 100 回で打ち切ります。
+   *
+   * @template T タスクが完了時に返す値の型です。
+   * @param fn 実行するタスク関数です。
+   * @param options タスク登録オプションです。
+   * @returns 個別キャンセル用の `cancel()` を備えた {@link TaskPromise} です。
+   * @throws {TypeError} `fn` が関数でないときに送出します。
+   * @throws {RangeError} `priority`、`timeoutMs`、または `conflictPolicy` が許容範囲外のときに送出します。
+   */
   public add<T>(fn: TaskFunction<T>, options: AddTaskOptions = {}): TaskPromise<T> {
+    if (typeof fn !== "function") {
+      throw new TypeError("fn must be a function");
+    }
+
     const { name, signal, priority = 0, timeoutMs, conflictPolicy } = options;
 
+    assertPriority(priority);
     if (timeoutMs !== undefined) {
       assertTimeout(timeoutMs);
     }
     if (conflictPolicy !== undefined) {
       assertConflictPolicy(conflictPolicy);
+    }
+    if (this.#closed) {
+      return attachCancel(NinjaPromise.reject<T>(new QueueClosedError()), noop);
     }
     if (signal?.aborted === true) {
       return attachCancel(NinjaPromise.reject<T>(signal.reason), noop);
@@ -316,6 +384,13 @@ export class NinjaQueue {
         }
       }
 
+      if (this.#closed) {
+        return attachCancel(NinjaPromise.reject<T>(new QueueClosedError()), noop);
+      }
+      if (isSignalAborted(signal)) {
+        return attachCancel(NinjaPromise.reject<T>(signal?.reason), noop);
+      }
+
       const { reject, promise, resolve } = NinjaPromise.withResolvers<T>();
       const seq = ++nextTaskSequence;
       const id = `task-${seq}`;
@@ -355,6 +430,7 @@ export class NinjaQueue {
         controller,
         finishedAt: undefined,
         abortRequested: false,
+        externalSignal: signal,
         removeExternalListener: undefined,
       };
 
@@ -373,7 +449,7 @@ export class NinjaQueue {
       });
 
       this.#active.push(record);
-      this.#trackWaiters(record);
+      this.#idle = false;
       this.#invalidate();
       this.#emit("task:queued", snapshot);
       this.#publish();
@@ -387,6 +463,14 @@ export class NinjaQueue {
     }
   }
 
+  /**
+   * 起動待ち（`queued`）状態のタスクをすべて中断してキューから取り除きます。
+   *
+   * 既に実行中（`running`）のタスクは中断しません。
+   *
+   * @param reason 中断理由です。省略時は {@link TaskAbortedError} を使用します。
+   * @returns 中断された待機タスク数です。
+   */
   public clearQueue(reason?: unknown): number {
     const abortReason = reason === undefined ? new TaskAbortedError() : reason;
     let count = 0;
@@ -409,6 +493,29 @@ export class NinjaQueue {
     return count;
   }
 
+  /**
+   * 新規タスクの受付を閉鎖します。
+   *
+   * 既に閉鎖中の場合は何もしません（`"close"` イベントやスナップショット通知も発火しません）。既に登録されている `queued` / `running` 状態のタスクは中断せずそのまま継続します。
+   */
+  public close(): void {
+    if (this.#closed) {
+      return;
+    }
+
+    this.#closed = true;
+    this.#invalidate();
+    this.#emit("close");
+    this.#publish();
+  }
+
+  /**
+   * キューとタスクの現在状態を表す不変スナップショットを取得します。
+   *
+   * `maxHistory` が `0` より大きい場合は完了順に直近 N 件の終端済み履歴を含みますが、`tasks` の並び順は厳密な公開契約ではありません。また、実行中に中断されたタスクが settle するまでは `tasks` が空でも `runningCount > 0`、`isIdle: false` となる場合があります。
+   *
+   * @returns 現在の {@link QueueSnapshot} です。
+   */
   public getSnapshot(): QueueSnapshot {
     if (this.#snapshot === undefined) {
       this.#snapshot = this.#buildSnapshot();
@@ -417,6 +524,16 @@ export class NinjaQueue {
     return this.#snapshot;
   }
 
+  /**
+   * キューのライフサイクルイベントを購読します。
+   *
+   * 同一の関数参照を重複登録した場合は重複排除され、返された解除関数を 1 回呼ぶと登録が解除されます。また、`task:queued` などのイベント発火には明示的な再入上限がないため、リスナー内で無条件にタスクを追加し続けないでください。
+   *
+   * @template K 購読するイベント名です。
+   * @param event 購読するイベント名です。
+   * @param listener イベント発火時に呼び出されるリスナーです。
+   * @returns この登録を解除する関数です。
+   */
   public on<K extends keyof QueueEventMap>(event: K, listener: QueueEventMap[K]): () => void {
     let listeners = this.#eventListeners.get(event);
 
@@ -433,6 +550,11 @@ export class NinjaQueue {
     };
   }
 
+  /**
+   * 新規タスクおよび待機中タスクの起動を一時停止します。
+   *
+   * 既に実行中のタスクはそのまま継続します。
+   */
   public pause(): void {
     if (this.#paused) {
       return;
@@ -443,6 +565,22 @@ export class NinjaQueue {
     this.#publish();
   }
 
+  /**
+   * 閉鎖中のキューを再び開き、新規タスクの受付を再開します。
+   *
+   * 既に受付可能な状態の場合は何もしません。`isPaused` 状態には影響しません。
+   */
+  public reopen(): void {
+    if (!this.#closed) {
+      return;
+    }
+
+    this.#closed = false;
+    this.#invalidate();
+    this.#publish();
+  }
+
+  /** 一時停止中のキューを再開し、空き並列枠に応じて待機中タスクを起動します。 */
   public resume(): void {
     if (!this.#paused) {
       return;
@@ -454,6 +592,14 @@ export class NinjaQueue {
     this.#pump();
   }
 
+  /**
+   * 最大同時実行数を動的に変更します。
+   *
+   * 増加させた場合は空き並列枠に応じて待機中タスクを即座に起動します。減少させた場合も、既に実行中のタスクは中断しません。
+   *
+   * @param concurrency 新しい最大同時実行数です。`1` 以上の整数または `Infinity` を指定します。
+   * @throws {RangeError} `concurrency` が `1` 以上の整数または `Infinity` でないときに送出します。
+   */
   public setConcurrency(concurrency: number): void {
     assertConcurrency(concurrency);
     if (concurrency === this.#concurrency) {
@@ -466,6 +612,14 @@ export class NinjaQueue {
     this.#pump();
   }
 
+  /**
+   * キューのスナップショット変更を購読します。
+   *
+   * 同一の関数参照を重複登録した場合は重複排除され、返された解除関数を 1 回呼ぶと登録が解除されます。購読者内で状態が連続変更された場合、配信パスは最大 100 回で打ち切ります。
+   *
+   * @param listener スナップショット更新時に呼び出されるコールバックです。
+   * @returns この購読を解除する関数です。
+   */
   public subscribe(listener: (snapshot: QueueSnapshot) => void): () => void {
     this.#subscribers.add(listener);
 
@@ -474,24 +628,37 @@ export class NinjaQueue {
     };
   }
 
+  /**
+   * 呼び出し時点でマッチャーに一致するアクティブなタスクがすべて終端するまで待機します。
+   *
+   * 一致するアクティブタスクが 0 件の場合は即座に解決します。走査中に述語関数が投げた例外は同期的に伝播します。
+   *
+   * @param matcher 待機対象を判定するタスク名、正規表現、または述語関数です。
+   * @param options 待機オプションです。
+   * @returns 追跡されたタスクの集計結果を解決する `NinjaPromise<WaitSummary>` です。
+   * @throws {TypeError} `matcher` が文字列、`RegExp`、または関数でないときに送出します。
+   */
   public wait(matcher: TaskMatcher, options: WaitOptions = {}): NinjaPromise<WaitSummary> {
-    const { signal, includeFuture = false } = options;
+    assertMatcher(matcher);
+    const normalizedMatcher = normalizeMatcher(matcher);
+    const { signal } = options;
 
     if (signal?.aborted === true) {
       return NinjaPromise.reject<WaitSummary>(signal.reason);
     }
 
     const { reject, promise, resolve } = NinjaPromise.withResolvers<WaitSummary>();
-    const tracked = new Map<string, TaskSnapshot>();
+    const pendingIds = new Set<string>();
     const waiter: Waiter = {
       done: false,
-      ready: false,
+      total: 0,
       reject,
-      matcher,
+      aborted: 0,
       resolve,
-      tracked,
+      rejected: 0,
+      fulfilled: 0,
+      pendingIds,
       detachSignal: undefined,
-      includeFuture,
     };
 
     if (signal !== undefined) {
@@ -502,10 +669,6 @@ export class NinjaQueue {
       waiter.detachSignal = (): void => {
         signal.removeEventListener("abort", onAbort);
       };
-    }
-
-    if (includeFuture) {
-      this.#waiters.add(waiter);
     }
 
     const candidates = this.#active.map((record) => ({
@@ -519,7 +682,7 @@ export class NinjaQueue {
         if (waiter.done) {
           break;
         }
-        if (this.#matches(matcher, candidate.snapshot)) {
+        if (this.#matches(normalizedMatcher, candidate.snapshot)) {
           matched.push(candidate.record);
         }
       }
@@ -528,7 +691,7 @@ export class NinjaQueue {
         return promise;
       }
 
-      this.#waiters.delete(waiter);
+      waiter.done = true;
       waiter.detachSignal?.();
       waiter.detachSignal = undefined;
       throw error;
@@ -539,29 +702,32 @@ export class NinjaQueue {
     }
 
     for (const record of matched) {
-      tracked.set(record.id, record.snapshot);
+      this.#recordWaiterMatch(waiter, record);
     }
 
-    if (tracked.size === 0 && !includeFuture) {
+    if (waiter.total === 0) {
       waiter.done = true;
-      this.#waiters.delete(waiter);
       waiter.detachSignal?.();
       waiter.detachSignal = undefined;
-      waiter.resolve(createWaitSummary(tracked));
+      waiter.resolve(createWaitSummary(waiter));
 
       return promise;
     }
 
-    if (!includeFuture) {
-      this.#waiters.add(waiter);
-    }
-
-    waiter.ready = true;
+    this.#waiters.add(waiter);
     this.#evaluateWaiter(waiter);
 
     return promise;
   }
 
+  /**
+   * 呼び出し時点でアクティブなすべてのタスクが終端するまで待機します。
+   *
+   * アクティブなタスクが 0 件の場合は即座に解決します。
+   *
+   * @param options 待機オプションです。
+   * @returns 追跡されたタスクの集計結果を解決する `NinjaPromise<WaitSummary>` です。
+   */
   public waitAll(options: WaitOptions = {}): NinjaPromise<WaitSummary> {
     return this.wait(() => true, options);
   }
@@ -575,9 +741,6 @@ export class NinjaQueue {
     }
 
     record.abortRequested = true;
-    if (!record.controller.signal.aborted) {
-      record.controller.abort(reason);
-    }
     this.#finishAborted(record, reason);
 
     return true;
@@ -630,6 +793,7 @@ export class NinjaQueue {
     const snapshot: QueueSnapshot = {
       tasks: Object.freeze(entries.map((entry) => entry.snapshot)),
       isIdle: this.#isIdle(),
+      isClosed: this.#closed,
       isPaused: this.#paused,
       concurrency: this.#concurrency,
       queuedCount: this.#active.filter((record) => record.status === "queued").length,
@@ -687,26 +851,15 @@ export class NinjaQueue {
   }
 
   #evaluateWaiter(waiter: Waiter): void {
-    if (!waiter.ready || waiter.done || waiter.tracked.size === 0) {
+    if (waiter.done || waiter.total === 0 || waiter.pendingIds.size > 0) {
       return;
-    }
-    if (!this.#hasAllTrackedTerminal(waiter)) {
-      return;
-    }
-    if (waiter.includeFuture) {
-      if (this.#hasActiveMatch(waiter)) {
-        return;
-      }
-      if (waiter.done || !this.#hasAllTrackedTerminal(waiter)) {
-        return;
-      }
     }
 
     waiter.done = true;
     this.#waiters.delete(waiter);
     waiter.detachSignal?.();
     waiter.detachSignal = undefined;
-    waiter.resolve(createWaitSummary(waiter.tracked));
+    waiter.resolve(createWaitSummary(waiter));
   }
 
   #finishAborted(record: TaskRecord, reason: unknown): void {
@@ -734,41 +887,17 @@ export class NinjaQueue {
       record.finishedAt,
     );
     this.#addHistory(record);
-    record.reject(reason);
     this.#disposeTask(record);
     this.#invalidate();
+    record.reject(reason);
+    if (!record.controller.signal.aborted) {
+      record.controller.abort(reason);
+    }
     this.#emit("task:aborted", record.snapshot, reason);
     this.#emit("task:settled", record.snapshot);
     this.#publish();
     this.#updateWaiters(record);
     this.#pump();
-  }
-
-  #hasActiveMatch(waiter: Waiter): boolean {
-    for (const record of this.#active.slice()) {
-      if (waiter.done) {
-        return true;
-      }
-      try {
-        if (this.#matches(waiter.matcher, record.snapshot)) {
-          return true;
-        }
-      } catch {
-        continue;
-      }
-    }
-
-    return false;
-  }
-
-  #hasAllTrackedTerminal(waiter: Waiter): boolean {
-    for (const snapshot of waiter.tracked.values()) {
-      if (!isTerminalStatus(snapshot.status)) {
-        return false;
-      }
-    }
-
-    return true;
   }
 
   #invalidate(): void {
@@ -790,7 +919,9 @@ export class NinjaQueue {
       return false;
     }
 
-    return new RegExp(matcher.source, matcher.flags).test(snapshot.name);
+    matcher.lastIndex = 0;
+
+    return matcher.test(snapshot.name);
   }
 
   #nextQueued(): TaskRecord | undefined {
@@ -905,6 +1036,24 @@ export class NinjaQueue {
     }
   }
 
+  #recordWaiterMatch(waiter: Waiter, record: TaskRecord): void {
+    if (waiter.done || waiter.pendingIds.has(record.id)) {
+      return;
+    }
+
+    waiter.total += 1;
+
+    if (record.status === "fulfilled") {
+      waiter.fulfilled += 1;
+    } else if (record.status === "rejected") {
+      waiter.rejected += 1;
+    } else if (record.status === "aborted") {
+      waiter.aborted += 1;
+    } else {
+      waiter.pendingIds.add(record.id);
+    }
+  }
+
   #rejectWaiter(waiter: Waiter, reason: unknown): void {
     if (waiter.done) {
       return;
@@ -993,6 +1142,11 @@ export class NinjaQueue {
     if (record.status !== "queued") {
       return;
     }
+    if (record.externalSignal?.aborted === true) {
+      this.#abortTask(record, record.externalSignal.reason);
+
+      return;
+    }
 
     record.status = "running";
     record.startedAt = Date.now();
@@ -1019,6 +1173,11 @@ export class NinjaQueue {
     this.#publish();
 
     if (record.status !== "running") {
+      return;
+    }
+    if (isSignalAborted(record.externalSignal)) {
+      this.#abortTask(record, record.externalSignal?.reason);
+
       return;
     }
     if (timeoutMs === 0) {
@@ -1055,57 +1214,17 @@ export class NinjaQueue {
     this.#pumpSuspensions += 1;
   }
 
-  #trackWaiters(record: TaskRecord): void {
-    if (this.#trackingWaiters) {
-      this.#pendingTrackedRecords.push(record);
-
-      return;
-    }
-
-    this.#trackingWaiters = true;
-    const pending: TaskRecord[] = [record];
-
-    try {
-      let processed = 0;
-
-      while (pending.length > 0 && processed < MAX_TRACKED_RECORDS) {
-        const current = pending.shift();
-
-        if (current === undefined) {
-          break;
-        }
-
-        processed += 1;
-
-        for (const waiter of new Set(this.#waiters)) {
-          if (!waiter.includeFuture || waiter.done || waiter.tracked.has(current.id)) {
-            continue;
-          }
-
-          try {
-            if (this.#matches(waiter.matcher, current.snapshot) && !waiter.done) {
-              waiter.tracked.set(current.id, current.snapshot);
-            }
-          } catch {
-            continue;
-          }
-        }
-
-        if (this.#pendingTrackedRecords.length > 0) {
-          pending.push(...this.#pendingTrackedRecords);
-          this.#pendingTrackedRecords.length = 0;
-        }
-      }
-    } finally {
-      this.#trackingWaiters = false;
-      this.#pendingTrackedRecords.length = 0;
-    }
-  }
-
   #updateWaiters(record: TaskRecord): void {
     for (const waiter of this.#waiters) {
-      if (waiter.tracked.has(record.id)) {
-        waiter.tracked.set(record.id, record.snapshot);
+      if (!waiter.pendingIds.delete(record.id)) {
+        continue;
+      }
+      if (record.status === "fulfilled") {
+        waiter.fulfilled += 1;
+      } else if (record.status === "rejected") {
+        waiter.rejected += 1;
+      } else if (record.status === "aborted") {
+        waiter.aborted += 1;
       }
     }
 

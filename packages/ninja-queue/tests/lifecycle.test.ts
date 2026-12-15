@@ -1,94 +1,23 @@
-import { vi, test, expect, describe, afterEach } from "vite-plus/test";
+import { vi, test, describe } from "vite-plus/test";
 
-import {
-  NinjaQueue,
-  NinjaQueueError,
-  TaskAbortedError,
-  TaskIgnoredError,
-  TaskTimeoutError,
-} from "../src/index.js";
-
-type Queue = NinjaQueue;
-type Snapshot = ReturnType<Queue["getSnapshot"]>;
-type Task = Snapshot["tasks"][number];
-
-type Deferred<T> = {
-  reject: (reason?: unknown) => void;
-  promise: Promise<T>;
-  resolve: (value: T | PromiseLike<T>) => void;
-};
-
-type Settled<T> = { value: T; status: "fulfilled" } | { reason: unknown; status: "rejected" };
+import { NinjaQueue, QueueClosedError, TaskIgnoredError } from "../src/index.js";
+import type { TaskContext, TaskSnapshot, QueueSnapshot } from "../src/index.js";
+import { settle, nextIdle, nextStart, createDeferred, flushMicrotasks } from "./helpers.js";
 
 type RecordedTaskEvent = {
-  task: Task;
+  task: TaskSnapshot;
   event: string;
 };
-
-function deferred<T = void>(): Deferred<T> {
-  let resolve!: (value: T | PromiseLike<T>) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-
-  return {
-    reject,
-    promise,
-    resolve,
-  };
-}
-
-async function settle<T>(thenable: PromiseLike<T>): Promise<Settled<T>> {
-  try {
-    return {
-      value: await thenable,
-      status: "fulfilled",
-    };
-  } catch (error) {
-    return {
-      reason: error,
-      status: "rejected",
-    };
-  }
-}
-
-async function flushMicrotasks(times = 20): Promise<void> {
-  for (let index = 0; index < times; index++) {
-    await Promise.resolve();
-  }
-}
-
-function nextIdle(queue: Queue): Promise<void> {
-  return new Promise((resolve) => {
-    const unsubscribe = queue.on("idle", () => {
-      unsubscribe();
-      resolve();
-    });
-  });
-}
-
-function nextStart(queue: Queue, name: string): Promise<Task> {
-  return new Promise((resolve) => {
-    const unsubscribe = queue.on("task:start", (task) => {
-      if (task.name === name) {
-        unsubscribe();
-        resolve(task);
-      }
-    });
-  });
-}
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 function throwListenerError(): never {
   throw new Error("listener failure");
 }
 
-function recordLifecycle(queue: Queue) {
+/**
+ * キューの全ライフサイクルイベントを文字列の履歴として記録します。
+ * イベント発火順序とスナップショット状態の遷移を検証するために使用します。
+ */
+function recordLifecycle(queue: NinjaQueue) {
   const events: string[] = [];
   const unsubscribers = [
     queue.on("task:queued", (task) => {
@@ -124,49 +53,8 @@ function recordLifecycle(queue: Queue) {
   };
 }
 
-describe("公開 API とエラークラス", () => {
-  test("エラークラスの継承関係・名前・フィールドが公開されている", () => {
-    // 実行
-    const base = new NinjaQueueError("base error");
-    const aborted = new TaskAbortedError();
-    const timeout = new TaskTimeoutError(2500);
-    const ignored = new TaskIgnoredError("sync:profile");
-
-    // 検証
-    expect(typeof NinjaQueue).toBe("function");
-    expect(base).toBeInstanceOf(Error);
-    expect(base.name).toBe("NinjaQueueError");
-    expect(base.message).toBe("base error");
-    expect(aborted).toBeInstanceOf(NinjaQueueError);
-    expect(aborted.name).toBe("TaskAbortedError");
-    expect(aborted.message).toBe("Task was aborted");
-    expect(timeout).toBeInstanceOf(NinjaQueueError);
-    expect(timeout.name).toBe("TaskTimeoutError");
-    expect(timeout.timeoutMs).toBe(2500);
-    expect(timeout.message).toBe("Task timed out after 2500ms");
-    expect(ignored).toBeInstanceOf(NinjaQueueError);
-    expect(ignored.name).toBe("TaskIgnoredError");
-    expect(ignored.taskName).toBe("sync:profile");
-    expect(ignored.message).toContain("sync:profile");
-  });
-
-  test("エラークラスは ErrorOptions の cause を保持する", () => {
-    // 準備
-    const cause = new Error("root cause");
-
-    // 実行
-    const base = new NinjaQueueError("base", { cause });
-    const aborted = new TaskAbortedError("custom abort", { cause });
-
-    // 検証
-    expect(base.cause).toBe(cause);
-    expect(aborted.cause).toBe(cause);
-    expect(aborted.message).toBe("custom abort");
-  });
-});
-
 describe("add の基本動作", () => {
-  test("タスクが正常に完了し、コンテキストとタイムスタンプが記録される", async () => {
+  test("タスクが正常に完了し、コンテキストとタイムスタンプが記録される", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({ maxHistory: 10 });
     let context: { id: string; name?: string; signal: AbortSignal } | undefined;
@@ -211,7 +99,7 @@ describe("add の基本動作", () => {
     expect(queue.getSnapshot().isIdle).toBe(true);
   });
 
-  test("タスクが同期的に例外を投げると rejected 状態で終了する", async () => {
+  test("タスクが同期的に例外を投げると rejected 状態で終了する", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({ maxHistory: 10 });
     const error = new Error("boom");
@@ -242,7 +130,7 @@ describe("add の基本動作", () => {
     expect(task?.finishedAt).toBeTypeOf("number");
   });
 
-  test("タスク ID は複数のキューインスタンス間でも一意になる", async () => {
+  test("タスク ID は複数のキューインスタンス間でも一意になる", async ({ expect }) => {
     // 準備
     const firstQueue = new NinjaQueue();
     const secondQueue = new NinjaQueue();
@@ -270,7 +158,9 @@ describe("add の基本動作", () => {
     expect(new Set(ids).size).toBe(4);
   });
 
-  test("name を省略した場合はコンテキストとスナップショットで undefined になる", async () => {
+  test("name を省略した場合はコンテキストとスナップショットで undefined になる", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({ maxHistory: 5 });
     let receivedName: string | undefined = "not-called";
@@ -284,74 +174,158 @@ describe("add の基本動作", () => {
     expect(receivedName).toBeUndefined();
     expect(queue.getSnapshot().tasks[0]?.name).toBeUndefined();
   });
+
+  test.for([null, undefined, 123, "fn", {}])(
+    "add に非関数 (%s) を渡すと同期的に TypeError を投げる",
+    (invalidFn, { expect }) => {
+      // 準備
+      const queue = new NinjaQueue();
+      const controller = new AbortController();
+      controller.abort("pre-aborted");
+
+      // 実行
+      const callWithoutSignal = (): void => {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- 実行時のバリデーションを検証するため、意図的に非関数を渡します。
+        queue.add(invalidFn as never);
+      };
+      const callWithPreAbortedSignal = (): void => {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- 実行時のバリデーション順序を検証するため、意図的に非関数を渡します。
+        queue.add(invalidFn as never, { signal: controller.signal });
+      };
+
+      // 検証
+      expect(callWithoutSignal).toThrow(TypeError);
+      expect(callWithPreAbortedSignal).toThrow(TypeError);
+      expect(queue.getSnapshot().tasks).toStrictEqual([]);
+    },
+  );
 });
 
 describe("コンストラクタとオプションの検証", () => {
-  test("オプション省略時の既定値が公開される", () => {
+  test("オプション省略時の既定値が公開される", ({ expect }) => {
+    // 準備
+    const queue = new NinjaQueue();
+
     // 実行
-    const snapshot = new NinjaQueue().getSnapshot();
+    const snapshot = queue.getSnapshot();
 
     // 検証
-    expect(snapshot.concurrency).toBe(Infinity);
-    expect(snapshot.isPaused).toBe(false);
-    expect(snapshot.isIdle).toBe(true);
-    expect(snapshot.queuedCount).toBe(0);
-    expect(snapshot.runningCount).toBe(0);
-    expect(snapshot.tasks).toStrictEqual([]);
+    expect(snapshot).toStrictEqual({
+      tasks: [],
+      isIdle: true,
+      isClosed: false,
+      isPaused: false,
+      concurrency: Infinity,
+      queuedCount: 0,
+      runningCount: 0,
+    });
   });
 
-  test("concurrency に Infinity を指定できる", () => {
+  test("concurrency に Infinity を指定できる", ({ expect }) => {
+    // 準備
+    const options = { concurrency: Infinity };
+
     // 実行
-    const queue = new NinjaQueue({ concurrency: Infinity });
+    const queue = new NinjaQueue(options);
 
     // 検証
     expect(queue.getSnapshot().concurrency).toBe(Infinity);
   });
 
-  for (const concurrency of [0, -1, 1.5, Number.NaN, Number.NEGATIVE_INFINITY]) {
-    test(`concurrency に ${String(concurrency)} を指定すると RangeError を投げる`, () => {
-      // 実行と検証
-      expect(() => new NinjaQueue({ concurrency })).toThrow(RangeError);
-    });
-  }
+  test.for([0, -1, 1.5, Number.NaN, Number.NEGATIVE_INFINITY])(
+    "concurrency に %s を指定すると RangeError を投げる",
+    (concurrency, { expect }) => {
+      // 準備
+      const options = { concurrency };
 
-  for (const maxHistory of [-1, 0.5, Number.NaN, Infinity]) {
-    test(`maxHistory に ${String(maxHistory)} を指定すると RangeError を投げる`, () => {
-      // 実行と検証
-      expect(() => new NinjaQueue({ maxHistory })).toThrow(RangeError);
-    });
-  }
+      // 実行
+      const act = (): NinjaQueue => new NinjaQueue(options);
 
-  for (const defaultTimeoutMs of [-1, Number.NaN, Infinity]) {
-    test(`defaultTimeoutMs に ${String(defaultTimeoutMs)} を指定すると RangeError を投げる`, () => {
-      // 実行と検証
-      expect(() => new NinjaQueue({ defaultTimeoutMs })).toThrow(RangeError);
-    });
-  }
+      // 検証
+      expect(act).toThrow(RangeError);
+    },
+  );
 
-  for (const defaultConflictPolicy of ["queue", "skip", "", 1, null, true]) {
-    test(`defaultConflictPolicy に ${String(defaultConflictPolicy)} を指定すると RangeError を投げる`, () => {
-      // 実行と検証
+  test.for([-1, 0.5, Number.NaN, Infinity])(
+    "maxHistory に %s を指定すると RangeError を投げる",
+    (maxHistory, { expect }) => {
+      // 準備
+      const options = { maxHistory };
+
+      // 実行
+      const act = (): NinjaQueue => new NinjaQueue(options);
+
+      // 検証
+      expect(act).toThrow(RangeError);
+    },
+  );
+
+  test.for([-1, Number.NaN, Infinity])(
+    "defaultTimeoutMs に %s を指定すると RangeError を投げる",
+    (defaultTimeoutMs, { expect }) => {
+      // 準備
+      const options = { defaultTimeoutMs };
+
+      // 実行
+      const act = (): NinjaQueue => new NinjaQueue(options);
+
+      // 検証
+      expect(act).toThrow(RangeError);
+    },
+  );
+
+  test.for(["queue", "skip", "", 1, null, true])(
+    "defaultConflictPolicy に %s を指定すると RangeError を投げる",
+    (defaultConflictPolicy, { expect }) => {
+      // 準備
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- 実行時の検証対象として不正値を渡します。
       const options = { defaultConflictPolicy: defaultConflictPolicy as never };
 
-      expect(() => new NinjaQueue(options)).toThrow(RangeError);
-    });
-  }
+      // 実行
+      const act = (): NinjaQueue => new NinjaQueue(options);
 
-  for (const timeoutMs of [-1, Number.NaN, Infinity]) {
-    test(`add の timeoutMs に ${String(timeoutMs)} を指定すると RangeError を投げる`, () => {
+      // 検証
+      expect(act).toThrow(RangeError);
+    },
+  );
+
+  test.for([-1, Number.NaN, Infinity])(
+    "add の timeoutMs に %s を指定すると RangeError を投げる",
+    (timeoutMs, { expect }) => {
       // 準備
       const queue = new NinjaQueue();
 
-      // 実行と検証
-      expect(() => queue.add(() => 1, { timeoutMs })).toThrow(RangeError);
-    });
-  }
+      // 実行
+      const act = (): void => {
+        queue.add(() => 1, { timeoutMs });
+      };
+
+      // 検証
+      expect(act).toThrow(RangeError);
+    },
+  );
+
+  test.for([Number.NaN, Infinity, -Infinity])(
+    "add の priority に %s を指定すると RangeError を投げる",
+    (priority, { expect }) => {
+      // 準備
+      const queue = new NinjaQueue();
+
+      // 実行
+      const act = (): void => {
+        queue.add(() => 1, { priority });
+      };
+
+      // 検証
+      expect(act).toThrow(RangeError);
+    },
+  );
 });
 
 describe("ライフサイクルイベント", () => {
-  test("完了時は queued -> start -> fulfilled -> settled -> idle の順に通知する", async () => {
+  test("完了時は queued -> start -> fulfilled -> settled -> idle の順に通知する", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue();
     const recorder = recordLifecycle(queue);
@@ -376,7 +350,9 @@ describe("ライフサイクルイベント", () => {
     recorder.stop();
   });
 
-  test("拒否時は queued -> start -> rejected -> settled -> idle の順に通知する", async () => {
+  test("拒否時は queued -> start -> rejected -> settled -> idle の順に通知する", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue();
     const error = new Error("failure");
@@ -409,27 +385,43 @@ describe("ライフサイクルイベント", () => {
     recorder.stop();
   });
 
-  test("task:settled は終端イベントの後に対応するスナップショットで通知する", async () => {
+  test("task:settled は終端イベントと対応する payload・ID・finishedAt の後で通知される", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({
       maxHistory: 10,
       concurrency: 1,
     });
     const error = new Error("failed");
+    const abortReason = { code: "abort" };
     const events: RecordedTaskEvent[] = [];
-    queue.on("task:fulfilled", (task) => {
+    const startedIds = new Map<string, string>();
+    const fulfilledPayloads: [TaskSnapshot, unknown][] = [];
+    const rejectedPayloads: [TaskSnapshot, unknown][] = [];
+    const abortedPayloads: [TaskSnapshot, unknown][] = [];
+
+    queue.on("task:start", (task) => {
+      if (task.name !== undefined) {
+        startedIds.set(task.name, task.id);
+      }
+    });
+    queue.on("task:fulfilled", (task, value) => {
+      fulfilledPayloads.push([task, value]);
       events.push({
         task,
         event: "fulfilled",
       });
     });
-    queue.on("task:rejected", (task) => {
+    queue.on("task:rejected", (task, reason) => {
+      rejectedPayloads.push([task, reason]);
       events.push({
         task,
         event: "rejected",
       });
     });
-    queue.on("task:aborted", (task) => {
+    queue.on("task:aborted", (task, reason) => {
+      abortedPayloads.push([task, reason]);
       events.push({
         task,
         event: "aborted",
@@ -443,7 +435,7 @@ describe("ライフサイクルイベント", () => {
     });
 
     // 実行
-    await queue.add(() => 1, { name: "ok" });
+    await queue.add(() => "success value", { name: "ok" });
     await settle(
       queue.add(
         async () => {
@@ -453,19 +445,23 @@ describe("ライフサイクルイベント", () => {
       ),
     );
 
-    const gate = deferred();
+    const gate = createDeferred();
     const holderStarted = nextStart(queue, "holder");
     const holder = queue.add(() => gate.promise, { name: "holder" });
     await holderStarted;
     const victim = queue.add(() => 2, { name: "victim" });
     const victimOutcome = settle(victim);
-    queue.abort("victim", "cancel");
+    queue.abort("victim", abortReason);
 
     await victimOutcome;
     gate.resolve();
     await holder;
 
     // 検証
+    expect(fulfilledPayloads.find(([task]) => task.name === "ok")?.[1]).toBe("success value");
+    expect(rejectedPayloads.find(([task]) => task.name === "bad")?.[1]).toBe(error);
+    expect(abortedPayloads.find(([task]) => task.name === "victim")?.[1]).toBe(abortReason);
+
     for (const name of ["ok", "bad", "victim"]) {
       const terminal = events.find(
         (entry) => entry.task.name === name && entry.event !== "settled",
@@ -476,6 +472,10 @@ describe("ライフサイクルイベント", () => {
       expect(settled).toBeDefined();
       expect(settled?.task.id).toBe(terminal?.task.id);
       expect(settled?.task.status).toBe(terminal?.task.status);
+      expect(settled?.task.finishedAt).toBeTypeOf("number");
+      if (name !== "victim") {
+        expect(settled?.task.id).toBe(startedIds.get(name));
+      }
       expect(events.indexOf(settled!)).toBeGreaterThan(events.indexOf(terminal!));
     }
 
@@ -490,7 +490,7 @@ describe("ライフサイクルイベント", () => {
     ).toBe("aborted");
   });
 
-  test("task:start 購読者が開始直後のタスクを中断しても関数は実行されない", async () => {
+  test("task:start 購読者が開始直後のタスクを中断しても関数は実行されない", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({
       maxHistory: 5,
@@ -537,65 +537,74 @@ describe("ライフサイクルイベント", () => {
     );
   });
 
-  test("task:start で中断されたタスクのタイマーは後からタイムアウトを発生させない", async () => {
+  test("task:start で中断されたタスクのタイマーは後からタイムアウトを発生させない", async ({
+    expect,
+  }) => {
     // 準備
     vi.useFakeTimers();
-    const queue = new NinjaQueue({
-      maxHistory: 5,
-      concurrency: 1,
-    });
-    const taskFunction = vi.fn(() => 1);
-    const nextFunction = vi.fn(() => 2);
-    let abortedCalls = 0;
-    queue.on("task:aborted", (task) => {
-      if (task.name === "victim") {
-        abortedCalls++;
-      }
-    });
-    queue.on("task:start", (task) => {
-      if (task.name === "victim") {
-        queue.abort("victim", "start-abort");
-      }
-    });
 
-    // 実行
-    const victim = queue.add(taskFunction, {
-      name: "victim",
-      timeoutMs: 1000,
-    });
-    const victimOutcome = settle(victim);
-    const next = queue.add(nextFunction, { name: "next" });
-    const [victimResult, nextResult] = await Promise.all([victimOutcome, settle(next)]);
-    const settledSnapshot = queue.getSnapshot();
-    await vi.advanceTimersByTimeAsync(1500);
+    try {
+      const queue = new NinjaQueue({
+        maxHistory: 5,
+        concurrency: 1,
+      });
+      const taskFunction = vi.fn(() => 1);
+      const nextFunction = vi.fn(() => 2);
+      let abortedCalls = 0;
+      queue.on("task:aborted", (task) => {
+        if (task.name === "victim") {
+          abortedCalls++;
+        }
+      });
+      queue.on("task:start", (task) => {
+        if (task.name === "victim") {
+          queue.abort("victim", "start-abort");
+        }
+      });
 
-    // 検証
-    expect(taskFunction).not.toHaveBeenCalled();
-    expect(victimResult).toStrictEqual({
-      reason: "start-abort",
-      status: "rejected",
-    });
-    expect(nextFunction).toHaveBeenCalledTimes(1);
-    expect(nextResult).toStrictEqual({
-      value: 2,
-      status: "fulfilled",
-    });
-    expect(settledSnapshot).toMatchObject({
-      isIdle: true,
-      queuedCount: 0,
-      runningCount: 0,
-    });
-    expect(queue.getSnapshot()).toBe(settledSnapshot);
-    expect(abortedCalls).toBe(1);
+      // 実行
+      const victim = queue.add(taskFunction, {
+        name: "victim",
+        timeoutMs: 1000,
+      });
+      const victimOutcome = settle(victim);
+      const next = queue.add(nextFunction, { name: "next" });
+      const [victimResult, nextResult] = await Promise.all([victimOutcome, settle(next)]);
+      const settledSnapshot = queue.getSnapshot();
+      await vi.advanceTimersByTimeAsync(1500);
+
+      // 検証
+      expect(taskFunction).not.toHaveBeenCalled();
+      expect(victimResult).toStrictEqual({
+        reason: "start-abort",
+        status: "rejected",
+      });
+      expect(nextFunction).toHaveBeenCalledTimes(1);
+      expect(nextResult).toStrictEqual({
+        value: 2,
+        status: "fulfilled",
+      });
+      expect(settledSnapshot).toMatchObject({
+        isIdle: true,
+        queuedCount: 0,
+        runningCount: 0,
+      });
+      expect(queue.getSnapshot()).toBe(settledSnapshot);
+      expect(abortedCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  test("並列枠が埋まっている間は queued のみ通知し、開始後に start を通知する", async () => {
+  test("並列枠が埋まっている間は queued のみ通知し、開始後に start を通知する", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({
       maxHistory: 5,
       concurrency: 1,
     });
-    const gate = deferred();
+    const gate = createDeferred();
     const blockerStarted = nextStart(queue, "blocker");
     const blocker = queue.add(() => gate.promise, { name: "blocker" });
     await blockerStarted;
@@ -630,7 +639,7 @@ describe("ライフサイクルイベント", () => {
     recorder.stop();
   });
 
-  test("イベント解除関数は冪等で、複数の購読者すべてに通知する", async () => {
+  test("イベント解除関数は冪等で、複数の購読者すべてに通知する", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();
     let firstCalls = 0;
@@ -642,8 +651,10 @@ describe("ライフサイクルイベント", () => {
       secondCalls++;
     });
 
-    // 実行と検証
+    // 実行
     await queue.add(() => 1);
+
+    // 検証
     expect(firstCalls).toBe(1);
     expect(secondCalls).toBe(1);
 
@@ -660,51 +671,120 @@ describe("ライフサイクルイベント", () => {
     expect(secondCalls).toBe(2);
   });
 
-  test("登録時点で中断済みの signal ではタスクを実行せずイベントも通知しない", async () => {
+  test("queued タスクを中断して実行中タスクがドレインすると idle が発火する", async ({
+    expect,
+  }) => {
     // 準備
-    const queue = new NinjaQueue();
-    const controller = new AbortController();
-    const reason = new Error("already aborted");
-    controller.abort(reason);
-    const taskFunction = vi.fn(() => 1);
-    const recorder = recordLifecycle(queue);
+    const queue = new NinjaQueue({
+      maxHistory: 10,
+      concurrency: 1,
+    });
+    const running = createDeferred<string>();
+    const queued = createDeferred<string>();
+    const idle = vi.fn();
+    queue.on("idle", idle);
+    queue.add(() => running.promise, { name: "running" });
+    await flushMicrotasks();
+    queue.add(() => queued.promise, { name: "queued" });
+    await flushMicrotasks();
 
     // 実行
-    const outcome = await settle(
-      queue.add(taskFunction, {
-        name: "pre",
-        signal: controller.signal,
-      }),
-    );
+    queue.abort("queued");
     await flushMicrotasks();
 
     // 検証
+    expect(queue.getSnapshot().isIdle).toBe(false);
+    expect(idle).not.toHaveBeenCalled();
+
+    running.resolve("done");
+    await flushMicrotasks();
+    expect(queue.getSnapshot().isIdle).toBe(true);
+    expect(idle).toHaveBeenCalledTimes(1);
+  });
+
+  test("アイドル状態で task:queued リスナー内から即中断しても idle が発火する", async ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue({ maxHistory: 5 });
+    const idle = vi.fn();
+    const fn = vi.fn(() => "never");
+    queue.on("idle", idle);
+    queue.on("task:queued", (task) => {
+      if (task.name === "victim") {
+        queue.abort("victim", "immediate-abort");
+      }
+    });
+
+    // 実行
+    const outcome = await settle(queue.add(fn, { name: "victim" }));
+
+    // 検証
     expect(outcome).toStrictEqual({
-      reason,
+      reason: "immediate-abort",
       status: "rejected",
     });
-    expect(taskFunction).not.toHaveBeenCalled();
-    expect(recorder.events).toStrictEqual([]);
+    expect(fn).not.toHaveBeenCalled();
+    expect(idle).toHaveBeenCalledTimes(1);
     expect(queue.getSnapshot().isIdle).toBe(true);
-    recorder.stop();
+  });
+
+  test("アイドル状態で subscribe コールバック内から同期例外タスクを追加しても idle が発火する", async ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue({ maxHistory: 5 });
+    const idle = vi.fn();
+    const failure = new Error("sync failure in subscribe");
+    let triggered = false;
+    let injectedPromise: ReturnType<NinjaQueue["add"]> | undefined;
+
+    queue.on("idle", idle);
+    queue.subscribe(() => {
+      if (!triggered) {
+        triggered = true;
+        injectedPromise = queue.add(
+          () => {
+            throw failure;
+          },
+          { name: "sync-fail" },
+        );
+      }
+    });
+
+    // 実行
+    queue.pause();
+    await flushMicrotasks();
+    queue.resume();
+    const outcome = await settle(injectedPromise!);
+
+    // 検証
+    expect(triggered).toBe(true);
+    expect(outcome).toStrictEqual({
+      reason: failure,
+      status: "rejected",
+    });
+    expect(idle).toHaveBeenCalledTimes(1);
+    expect(queue.getSnapshot().isIdle).toBe(true);
   });
 });
 
 describe("subscribe とスナップショット", () => {
-  test("状態が変化しない間は同一のスナップショット参照を返す", async () => {
+  test("状態が変化しない間は同一のスナップショット参照を返す", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();
     const initial = queue.getSnapshot();
 
-    // 実行と検証
-    expect(queue.getSnapshot()).toBe(initial);
-
-    const gate = deferred();
+    // 実行
+    const initialAgain = queue.getSnapshot();
+    const gate = createDeferred();
     const started = nextStart(queue, "work");
     const promise = queue.add(() => gate.promise, { name: "work" });
     await started;
-
     const running = queue.getSnapshot();
+
+    // 検証
+    expect(initialAgain).toBe(initial);
     expect(running).not.toBe(initial);
     expect(queue.getSnapshot()).toBe(running);
     expect(running.runningCount).toBe(1);
@@ -718,21 +798,22 @@ describe("subscribe とスナップショット", () => {
     expect(settled.isIdle).toBe(true);
   });
 
-  test("subscribe は状態変化時のみ通知し、解除後は通知しない", async () => {
+  test("subscribe は状態変化時のみ通知し、解除後は通知しない", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();
-    const snapshots: Snapshot[] = [];
+    const snapshots: QueueSnapshot[] = [];
     const unsubscribe = queue.subscribe((snapshot) => {
       snapshots.push(snapshot);
     });
 
-    // 実行と検証
-    expect(snapshots).toStrictEqual([]);
-
+    // 実行
+    const initialCount = snapshots.length;
     const firstIdle = nextIdle(queue);
     await queue.add(() => 1, { name: "first" });
     await firstIdle;
 
+    // 検証
+    expect(initialCount).toBe(0);
     expect(snapshots.length).toBeGreaterThan(0);
     expect(snapshots.at(-1)?.isIdle).toBe(true);
 
@@ -759,11 +840,11 @@ describe("subscribe とスナップショット", () => {
     expect(snapshots).toHaveLength(countBeforeUnsubscribe);
   });
 
-  test("購読者の通知中に状態が変わっても全購読者が最新スナップショットで終わる", () => {
+  test("購読者の通知中に状態が変わっても全購読者が最新スナップショットで終わる", ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();
-    const first: Snapshot[] = [];
-    const second: Snapshot[] = [];
+    const first: QueueSnapshot[] = [];
+    const second: QueueSnapshot[] = [];
     let mutated = false;
     queue.subscribe((snapshot) => {
       first.push(snapshot);
@@ -787,11 +868,11 @@ describe("subscribe とスナップショット", () => {
     expect(second.at(-1)?.isPaused).toBe(true);
   });
 
-  test("購読者の通知中にタスクを追加しても最新スナップショットと件数が一致する", () => {
+  test("購読者の通知中にタスクを追加しても最新スナップショットと件数が一致する", ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({ autoStart: false });
-    const first: Snapshot[] = [];
-    const second: Snapshot[] = [];
+    const first: QueueSnapshot[] = [];
+    const second: QueueSnapshot[] = [];
     let injected = false;
     queue.subscribe((snapshot) => {
       first.push(snapshot);
@@ -817,10 +898,10 @@ describe("subscribe とスナップショット", () => {
     expect(second.at(-1)).toBe(snapshot);
   });
 
-  test("購読者が通知のたびにタスクを追加しても publish は有限回で打ち切る", () => {
+  test("購読者が通知のたびにタスクを追加しても publish は有限回で打ち切る", ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({ autoStart: false });
-    const snapshots: Snapshot[] = [];
+    const snapshots: QueueSnapshot[] = [];
     let calls = 0;
     const unsubscribe = queue.subscribe((snapshot) => {
       calls++;
@@ -844,11 +925,13 @@ describe("subscribe とスナップショット", () => {
     expect(queue.clearQueue()).toBe(snapshot.queuedCount);
   });
 
-  test("購読者が追加するタスク数を固定すれば最終スナップショットが全購読者に一致する", () => {
+  test("購読者が追加するタスク数を固定すれば最終スナップショットが全購読者に一致する", ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({ autoStart: false });
-    const first: Snapshot[] = [];
-    const second: Snapshot[] = [];
+    const first: QueueSnapshot[] = [];
+    const second: QueueSnapshot[] = [];
     let added = 0;
     queue.subscribe((snapshot) => {
       first.push(snapshot);
@@ -880,10 +963,12 @@ describe("subscribe とスナップショット", () => {
     ]);
   });
 
-  test("task:queued 内で中断しても購読者へ同一スナップショットを重複通知しない", async () => {
+  test("task:queued 内で中断しても購読者へ同一スナップショットを重複通知しない", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({ maxHistory: 5 });
-    const snapshots: Snapshot[] = [];
+    const snapshots: QueueSnapshot[] = [];
     queue.subscribe((snapshot) => {
       snapshots.push(snapshot);
     });
@@ -908,10 +993,12 @@ describe("subscribe とスナップショット", () => {
     );
   });
 
-  test("task:start 内で中断しても購読者へ同一スナップショットを重複通知しない", async () => {
+  test("task:start 内で中断しても購読者へ同一スナップショットを重複通知しない", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({ maxHistory: 5 });
-    const snapshots: Snapshot[] = [];
+    const snapshots: QueueSnapshot[] = [];
     const taskFunction = vi.fn(() => 1);
     queue.subscribe((snapshot) => {
       snapshots.push(snapshot);
@@ -946,14 +1033,16 @@ describe("subscribe とスナップショット", () => {
     );
   });
 
-  test("task:fulfilled 内で別タスクを中断しても未変更スナップショットを重複通知しない", async () => {
+  test("task:fulfilled 内で別タスクを中断しても未変更スナップショットを重複通知しない", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({
       maxHistory: 5,
       concurrency: 2,
     });
-    const gate = deferred();
-    const snapshots: Snapshot[] = [];
+    const gate = createDeferred();
+    const snapshots: QueueSnapshot[] = [];
     const secondFunction = vi.fn(async () => {
       await gate.promise;
       return "b";
@@ -997,42 +1086,47 @@ describe("subscribe とスナップショット", () => {
     expect(finalSnapshot.tasks.find((task) => task.name === "b")?.status).toBe("aborted");
   });
 
-  test("pause・resume の重複呼び出しと同値の setConcurrency はスナップショットを変更しない", () => {
+  test("pause・resume の重複呼び出しと同値の setConcurrency はスナップショットを変更しない", ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue();
     queue.pause();
     const paused = queue.getSnapshot();
 
-    // 実行と検証
+    // 実行
     queue.pause();
-    expect(queue.getSnapshot()).toBe(paused);
-
+    const pausedAgain = queue.getSnapshot();
     queue.resume();
     const resumed = queue.getSnapshot();
     queue.resume();
-    expect(queue.getSnapshot()).toBe(resumed);
-
+    const resumedAgain = queue.getSnapshot();
     queue.setConcurrency(resumed.concurrency);
-    expect(queue.getSnapshot()).toBe(resumed);
+    const afterSameConcurrency = queue.getSnapshot();
+
+    // 検証
+    expect(pausedAgain).toBe(paused);
+    expect(resumedAgain).toBe(resumed);
+    expect(afterSameConcurrency).toBe(resumed);
   });
 
-  test("中断対象のない操作と終端状態への操作はスナップショットを変更しない", async () => {
+  test("中断対象のない操作と終端状態への操作はスナップショットを変更しない", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({ maxHistory: 5 });
     const idle = queue.getSnapshot();
 
-    // 実行と検証
-    expect(queue.abort("missing")).toBe(0);
-    expect(queue.abortAll()).toBe(0);
-    expect(queue.clearQueue()).toBe(0);
-    expect(queue.getSnapshot()).toBe(idle);
+    // 実行
+    const abortMissingCount = queue.abort("missing");
+    const abortAllCount = queue.abortAll();
+    const clearCount = queue.clearQueue();
+    const snapshotAfterIdleOps = queue.getSnapshot();
 
     const promise = queue.add(() => 1, { name: "done" });
     await promise;
     const terminal = queue.getSnapshot();
     promise.cancel("late");
     await flushMicrotasks();
-    expect(queue.getSnapshot()).toBe(terminal);
+    const snapshotAfterLateCancel = queue.getSnapshot();
 
     const controller = new AbortController();
     controller.abort(new Error("pre-aborted"));
@@ -1041,17 +1135,27 @@ describe("subscribe とスナップショット", () => {
       signal: controller.signal,
     });
     await settle(preAborted);
-    expect(queue.getSnapshot()).toBe(terminal);
+    const snapshotAfterPreAborted = queue.getSnapshot();
+
+    // 検証
+    expect(abortMissingCount).toBe(0);
+    expect(abortAllCount).toBe(0);
+    expect(clearCount).toBe(0);
+    expect(snapshotAfterIdleOps).toBe(idle);
+    expect(snapshotAfterLateCancel).toBe(terminal);
+    expect(snapshotAfterPreAborted).toBe(terminal);
   });
 
-  test("conflictPolicy: ignore で登録を見送ってもスナップショットは変化しない", async () => {
+  test("conflictPolicy: ignore で登録を見送ってもスナップショットは変化しない", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({
       maxHistory: 5,
       concurrency: 1,
       defaultConflictPolicy: "ignore",
     });
-    const gate = deferred();
+    const gate = createDeferred();
     const runningStarted = nextStart(queue, "same");
     const running = queue.add(() => gate.promise, { name: "same" });
     await runningStarted;
@@ -1072,22 +1176,34 @@ describe("subscribe とスナップショット", () => {
     await running;
   });
 
-  test("subscribe と on は同じ関数の重複登録を 1 回にまとめる", async () => {
+  test("subscribe と on は同じ関数の重複登録を 1 回にまとめる", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();
     let subscribeCalls = 0;
     let otherSubscribeCalls = 0;
-    const listener = () => {
+    const listener = (): void => {
       subscribeCalls++;
     };
-    const otherListener = () => {
+    const otherListener = (): void => {
       otherSubscribeCalls++;
     };
     const unsubscribe = queue.subscribe(listener);
     queue.subscribe(listener);
     const unsubscribeOther = queue.subscribe(otherListener);
 
-    // 実行と検証
+    let eventCalls = 0;
+    let otherEventCalls = 0;
+    const eventListener = (): void => {
+      eventCalls++;
+    };
+    const otherEventListener = (): void => {
+      otherEventCalls++;
+    };
+    const unsubscribeEvent = queue.on("task:queued", eventListener);
+    queue.on("task:queued", eventListener);
+    const unsubscribeOtherEvent = queue.on("task:queued", otherEventListener);
+
+    // 実行
     queue.pause();
     expect(subscribeCalls).toBe(1);
     expect(otherSubscribeCalls).toBe(1);
@@ -1097,24 +1213,14 @@ describe("subscribe とスナップショット", () => {
     expect(subscribeCalls).toBe(1);
     expect(otherSubscribeCalls).toBe(2);
 
-    let eventCalls = 0;
-    let otherEventCalls = 0;
-    const eventListener = () => {
-      eventCalls++;
-    };
-    const otherEventListener = () => {
-      otherEventCalls++;
-    };
-    const unsubscribeEvent = queue.on("task:queued", eventListener);
-    queue.on("task:queued", eventListener);
-    const unsubscribeOtherEvent = queue.on("task:queued", otherEventListener);
-
     await queue.add(() => 1, { name: "one" });
     expect(eventCalls).toBe(1);
     expect(otherEventCalls).toBe(1);
 
     unsubscribeEvent();
     await queue.add(() => 2, { name: "two" });
+
+    // 検証
     expect(eventCalls).toBe(1);
     expect(otherEventCalls).toBe(2);
 
@@ -1122,11 +1228,11 @@ describe("subscribe とスナップショット", () => {
     unsubscribeOtherEvent();
   });
 
-  test("複数の購読者は同じスナップショット参照を受け取る", async () => {
+  test("複数の購読者は同じスナップショット参照を受け取る", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();
-    const first: Snapshot[] = [];
-    const second: Snapshot[] = [];
+    const first: QueueSnapshot[] = [];
+    const second: QueueSnapshot[] = [];
     const unsubscribeFirst = queue.subscribe((snapshot) => {
       first.push(snapshot);
     });
@@ -1156,13 +1262,13 @@ describe("subscribe とスナップショット", () => {
     unsubscribeSecond();
   });
 
-  test("スナップショットのタスク一覧は登録順のアクティブタスクを保持する", async () => {
+  test("スナップショットのタスク一覧は登録順のアクティブタスクを保持する", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({
       maxHistory: 5,
       concurrency: 1,
     });
-    const gate = deferred();
+    const gate = createDeferred();
     const blockerStarted = nextStart(queue, "first");
     const first = queue.add(() => gate.promise, { name: "first" });
     await blockerStarted;
@@ -1183,10 +1289,82 @@ describe("subscribe とスナップショット", () => {
     await second;
     await third;
   });
+
+  test("QueueSnapshot・TaskSnapshot・TaskContext はすべて Object.isFrozen で凍結されている", async ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue({
+      maxHistory: 5,
+      concurrency: 1,
+    });
+    const observedSnapshots: QueueSnapshot[] = [];
+    const observedTaskSnapshots: TaskSnapshot[] = [];
+    const observedContexts: TaskContext[] = [];
+
+    const offSubscribe = queue.subscribe((snapshot) => {
+      observedSnapshots.push(snapshot);
+    });
+    const offQueued = queue.on("task:queued", (task) => {
+      observedTaskSnapshots.push(task);
+    });
+    const offStart = queue.on("task:start", (task) => {
+      observedTaskSnapshots.push(task);
+    });
+    const offSettled = queue.on("task:settled", (task) => {
+      observedTaskSnapshots.push(task);
+    });
+
+    const gate = createDeferred();
+
+    // 実行
+    const initialSnapshot = queue.getSnapshot();
+    const runningPromise = queue.add(
+      (context) => {
+        observedContexts.push(context);
+        return gate.promise;
+      },
+      { name: "running" },
+    );
+    await flushMicrotasks();
+    const queuedPromise = queue.add(
+      (context) => {
+        observedContexts.push(context);
+        return "done";
+      },
+      { name: "queued" },
+    );
+    const activeSnapshot = queue.getSnapshot();
+
+    gate.resolve();
+    await Promise.all([runningPromise, queuedPromise]);
+    const finalSnapshot = queue.getSnapshot();
+
+    // 検証
+    for (const snapshot of [initialSnapshot, activeSnapshot, finalSnapshot, ...observedSnapshots]) {
+      expect(Object.isFrozen(snapshot)).toBe(true);
+      expect(Object.isFrozen(snapshot.tasks)).toBe(true);
+      for (const task of snapshot.tasks) {
+        expect(Object.isFrozen(task)).toBe(true);
+      }
+    }
+    for (const task of observedTaskSnapshots) {
+      expect(Object.isFrozen(task)).toBe(true);
+    }
+    expect(observedContexts).toHaveLength(2);
+    for (const context of observedContexts) {
+      expect(Object.isFrozen(context)).toBe(true);
+    }
+
+    offSubscribe();
+    offQueued();
+    offStart();
+    offSettled();
+  });
 });
 
 describe("maxHistory", () => {
-  test("既定値 0 では終端タスクをスナップショットに保持しない", async () => {
+  test("既定値 0 では終端タスクをスナップショットに保持しない", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();
 
@@ -1199,7 +1377,7 @@ describe("maxHistory", () => {
     expect(queue.getSnapshot().isIdle).toBe(true);
   });
 
-  test("maxHistory 件の新しい終端タスクだけを保持する", async () => {
+  test("maxHistory 件の新しい終端タスクだけを保持する", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({ maxHistory: 2 });
 
@@ -1211,11 +1389,13 @@ describe("maxHistory", () => {
     // 検証
     const tasks = queue.getSnapshot().tasks;
     expect(tasks).toHaveLength(2);
-    expect(tasks.map((task) => task.name)).toEqual(expect.arrayContaining(["two", "three"]));
+    expect(tasks.map((task) => task.name)).toStrictEqual(expect.arrayContaining(["two", "three"]));
     expect(tasks.some((task) => task.name === "one")).toBe(false);
   });
 
-  test("アクティブタスクと履歴の終端タスクを同時に保持し、完了時に履歴を刈り込む", async () => {
+  test("アクティブタスクと履歴の終端タスクを同時に保持し、完了時に履歴を刈り込む", async ({
+    expect,
+  }) => {
     // 準備
     const queue = new NinjaQueue({
       maxHistory: 2,
@@ -1225,7 +1405,7 @@ describe("maxHistory", () => {
     await queue.add(() => 2, { name: "two" });
     await queue.add(() => 3, { name: "three" });
 
-    const gate = deferred();
+    const gate = createDeferred();
     const runningStarted = nextStart(queue, "running");
     const running = queue.add(() => gate.promise, { name: "running" });
     await runningStarted;
@@ -1236,7 +1416,7 @@ describe("maxHistory", () => {
 
     // 検証
     expect(tasksWithActive).toHaveLength(4);
-    expect(tasksWithActive.map((task) => task.name)).toEqual(
+    expect(tasksWithActive.map((task) => task.name)).toStrictEqual(
       expect.arrayContaining(["running", "three", "two", "waiting"]),
     );
     expect(tasksWithActive.find((task) => task.name === "running")?.status).toBe("running");
@@ -1248,18 +1428,18 @@ describe("maxHistory", () => {
 
     const terminalTasks = queue.getSnapshot().tasks;
     expect(terminalTasks).toHaveLength(2);
-    expect(terminalTasks.map((task) => task.name)).toEqual(
+    expect(terminalTasks.map((task) => task.name)).toStrictEqual(
       expect.arrayContaining(["running", "waiting"]),
     );
   });
 
-  test("完了順が登録順と異なる場合も新しい完了履歴と登録順を保持する", async () => {
+  test("完了順が登録順と異なる場合も新しい完了履歴と登録順を保持する", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({
       maxHistory: 2,
       concurrency: 3,
     });
-    const gates = [deferred(), deferred(), deferred()];
+    const gates = [createDeferred(), createDeferred(), createDeferred()];
     const names = ["a", "b", "c"];
     const tasks = gates.map((gate, index) =>
       queue.add(() => gate.promise, { name: names[index]! }),
@@ -1280,10 +1460,10 @@ describe("maxHistory", () => {
     expect(tasksInSnapshot.map((task) => task.status)).toStrictEqual(["fulfilled", "fulfilled"]);
   });
 
-  test("maxHistory が 0 でもアクティブタスクは保持する", async () => {
+  test("maxHistory が 0 でもアクティブタスクは保持する", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();
-    const gate = deferred();
+    const gate = createDeferred();
     const runningStarted = nextStart(queue, "running");
     const running = queue.add(() => gate.promise, { name: "running" });
     await runningStarted;
@@ -1294,7 +1474,7 @@ describe("maxHistory", () => {
 
     // 検証
     expect(activeTasks).toHaveLength(2);
-    expect(activeTasks.map((task) => task.name)).toEqual(
+    expect(activeTasks.map((task) => task.name)).toStrictEqual(
       expect.arrayContaining(["running", "waiting"]),
     );
 
@@ -1305,269 +1485,8 @@ describe("maxHistory", () => {
   });
 });
 
-describe("状態カウントとキュー制御", () => {
-  test("runningCount・queuedCount・isIdle・pause/resume が現在の状態を反映する", async () => {
-    // 準備
-    const queue = new NinjaQueue({ concurrency: 1 });
-    const gate = deferred();
-    const runningStarted = nextStart(queue, "running");
-    const running = queue.add(() => gate.promise, { name: "running" });
-    await runningStarted;
-    const queued = queue.add(() => 1, { name: "queued" });
-
-    // 実行と検証
-    expect(queue.getSnapshot()).toMatchObject({
-      isIdle: false,
-      isPaused: false,
-      queuedCount: 1,
-      runningCount: 1,
-    });
-
-    queue.pause();
-    expect(queue.getSnapshot().isPaused).toBe(true);
-
-    const blockedFunction = vi.fn(() => 2);
-    const blocked = queue.add(blockedFunction, { name: "blocked" });
-    await flushMicrotasks();
-    expect(blockedFunction).not.toHaveBeenCalled();
-    expect(queue.getSnapshot().queuedCount).toBe(2);
-
-    gate.resolve();
-    await running;
-    await flushMicrotasks();
-    expect(blockedFunction).not.toHaveBeenCalled();
-    expect(queue.getSnapshot()).toMatchObject({
-      isIdle: false,
-      isPaused: true,
-      queuedCount: 2,
-      runningCount: 0,
-    });
-
-    queue.resume();
-    expect(queue.getSnapshot().isPaused).toBe(false);
-    await Promise.all([queued, blocked]);
-    expect(queue.getSnapshot()).toMatchObject({
-      isIdle: true,
-      isPaused: false,
-      queuedCount: 0,
-      runningCount: 0,
-    });
-  });
-
-  test("autoStart: false では resume までタスクを開始しない", async () => {
-    // 準備
-    const queue = new NinjaQueue({ autoStart: false });
-    const taskFunction = vi.fn(() => "ok");
-
-    // 実行
-    const promise = queue.add(taskFunction, { name: "work" });
-    await flushMicrotasks();
-
-    // 検証
-    expect(taskFunction).not.toHaveBeenCalled();
-    expect(queue.getSnapshot()).toMatchObject({
-      isIdle: false,
-      queuedCount: 1,
-      runningCount: 0,
-    });
-
-    queue.resume();
-    const outcome = await settle(promise);
-    expect(outcome).toStrictEqual({
-      value: "ok",
-      status: "fulfilled",
-    });
-    expect(taskFunction).toHaveBeenCalledTimes(1);
-    expect(queue.getSnapshot().isIdle).toBe(true);
-  });
-});
-
-describe("返却 Promise のキャンセル", () => {
-  test("queued タスクを cancel すると関数を実行せず中断理由で拒否する", async () => {
-    // 準備
-    const queue = new NinjaQueue({
-      maxHistory: 10,
-      concurrency: 1,
-    });
-    const gate = deferred();
-    const blockerStarted = nextStart(queue, "blocker");
-    const blocker = queue.add(() => gate.promise, { name: "blocker" });
-    await blockerStarted;
-
-    const taskFunction = vi.fn(() => "never");
-    const promise = queue.add(taskFunction, { name: "cancelled" });
-    const outcome = settle(promise);
-    let abortedReason: unknown;
-    queue.on("task:aborted", (task, reason) => {
-      if (task.name === "cancelled") {
-        abortedReason = reason;
-      }
-    });
-
-    // 実行
-    promise.cancel("stop");
-    const result = await outcome;
-
-    // 検証
-    expect(result).toStrictEqual({
-      reason: "stop",
-      status: "rejected",
-    });
-    expect(taskFunction).not.toHaveBeenCalled();
-    expect(abortedReason).toBe("stop");
-    const snapshot = queue.getSnapshot();
-    expect(snapshot.queuedCount).toBe(0);
-    expect(snapshot.tasks.find((task) => task.name === "cancelled")?.status).toBe("aborted");
-
-    gate.resolve();
-    await blocker;
-    await flushMicrotasks();
-    expect(taskFunction).not.toHaveBeenCalled();
-  });
-
-  test("running タスクを cancel すると即座に拒否し、枠は関数の settle まで保持する", async () => {
-    // 準備
-    const queue = new NinjaQueue({
-      maxHistory: 10,
-      concurrency: 1,
-    });
-    const gate = deferred();
-    const runningStarted = nextStart(queue, "running");
-    const promise = queue.add(() => gate.promise, { name: "running" });
-    await runningStarted;
-    const outcome = settle(promise);
-
-    // 実行
-    promise.cancel("stop");
-    const result = await outcome;
-
-    // 検証
-    expect(result).toStrictEqual({
-      reason: "stop",
-      status: "rejected",
-    });
-    let snapshot = queue.getSnapshot();
-    expect(snapshot.tasks.find((task) => task.name === "running")?.status).toBe("aborted");
-    expect(snapshot.runningCount).toBe(1);
-    expect(snapshot.isIdle).toBe(false);
-
-    gate.resolve();
-    await flushMicrotasks();
-
-    snapshot = queue.getSnapshot();
-    expect(snapshot.tasks.find((task) => task.name === "running")?.status).toBe("aborted");
-    expect(snapshot.runningCount).toBe(0);
-    expect(snapshot.isIdle).toBe(true);
-  });
-
-  test("終端状態に到達した後の cancel は何もしない", async () => {
-    // 準備
-    const queue = new NinjaQueue({ maxHistory: 5 });
-    let abortedCalls = 0;
-    queue.on("task:aborted", () => {
-      abortedCalls++;
-    });
-    const promise = queue.add(() => 5, { name: "done" });
-    expect(await promise).toBe(5);
-    const before = queue.getSnapshot();
-
-    // 実行
-    promise.cancel("late");
-    await flushMicrotasks();
-
-    // 検証
-    expect(abortedCalls).toBe(0);
-    expect(queue.getSnapshot()).toBe(before);
-    expect(queue.getSnapshot().tasks[0]?.status).toBe("fulfilled");
-  });
-});
-
-describe("中断後の並列枠保持", () => {
-  test("maxHistory 0 でも中断済み running の保持枠を runningCount と isIdle に反映する", async () => {
-    // 準備
-    const queue = new NinjaQueue({ concurrency: 1 });
-    const gate = deferred();
-    const firstStarted = nextStart(queue, "first");
-    const first = queue.add(() => gate.promise, { name: "first" });
-    await firstStarted;
-    const secondFunction = vi.fn(() => 2);
-    const second = queue.add(secondFunction, { name: "second" });
-    const firstOutcome = settle(first);
-
-    // 実行
-    queue.abort("first", "held-slot");
-    const firstResult = await firstOutcome;
-    await flushMicrotasks();
-
-    // 検証
-    expect(firstResult).toStrictEqual({
-      reason: "held-slot",
-      status: "rejected",
-    });
-    let snapshot = queue.getSnapshot();
-    expect(snapshot.tasks.map((task) => task.name)).toStrictEqual(["second"]);
-    expect(snapshot.tasks[0]?.status).toBe("queued");
-    expect(snapshot.runningCount).toBe(1);
-    expect(snapshot.isIdle).toBe(false);
-    expect(secondFunction).not.toHaveBeenCalled();
-
-    gate.resolve();
-    await second;
-    snapshot = queue.getSnapshot();
-
-    expect(secondFunction).toHaveBeenCalledTimes(1);
-    expect(snapshot).toMatchObject({
-      isIdle: true,
-      queuedCount: 0,
-      runningCount: 0,
-    });
-    expect(snapshot.tasks).toStrictEqual([]);
-  });
-});
-
 describe("安全性", () => {
-  test("個別に await しない拒否タスクでも unhandledrejection を発生させない", async () => {
-    // 準備
-    const unhandled: unknown[] = [];
-    const onUnhandled = (event: PromiseRejectionEvent): void => {
-      unhandled.push(event.reason);
-      event.preventDefault();
-    };
-    const hasWindow = typeof window !== "undefined";
-    if (hasWindow) {
-      window.addEventListener("unhandledrejection", onUnhandled);
-    }
-    const queue = new NinjaQueue({ concurrency: 2 });
-
-    try {
-      // 実行
-      for (let index = 0; index < 4; index++) {
-        void queue.add(async () => {
-          throw new Error(`failure-${index}`);
-        });
-      }
-      const summary = await queue.waitAll();
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 0);
-      });
-
-      // 検証
-      expect(summary).toStrictEqual({
-        total: 4,
-        aborted: 0,
-        rejected: 4,
-        fulfilled: 0,
-      });
-      expect(unhandled).toStrictEqual([]);
-      expect(queue.getSnapshot().isIdle).toBe(true);
-    } finally {
-      if (hasWindow) {
-        window.removeEventListener("unhandledrejection", onUnhandled);
-      }
-    }
-  });
-
-  test("イベント購読者の例外がキューの完了を妨げない", async () => {
+  test("イベント購読者の例外がキューの完了を妨げない", async ({ expect }) => {
     // 準備
     const queue = new NinjaQueue({ maxHistory: 5 });
     const unsubscribers = [
@@ -1596,5 +1515,382 @@ describe("安全性", () => {
     for (const off of unsubscribers) {
       off();
     }
+  });
+});
+
+describe("close と reopen", () => {
+  test("close と reopen は冪等に動作し、状態遷移ごとに close イベントと subscribe を通知する", ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue();
+    const snapshots: QueueSnapshot[] = [];
+    let closeEvents = 0;
+    queue.subscribe((snapshot) => {
+      snapshots.push(snapshot);
+    });
+    queue.on("close", () => {
+      closeEvents += 1;
+    });
+    const initialSnapshot = queue.getSnapshot();
+
+    // 実行
+    queue.reopen();
+    const afterInitialReopen = queue.getSnapshot();
+    queue.close();
+    const closedSnapshot = queue.getSnapshot();
+    queue.close();
+    const afterSecondClose = queue.getSnapshot();
+    queue.reopen();
+    const reopenedSnapshot = queue.getSnapshot();
+    queue.reopen();
+    const afterSecondReopen = queue.getSnapshot();
+    queue.close();
+    const reclosedSnapshot = queue.getSnapshot();
+
+    // 検証
+    expect(initialSnapshot.isClosed).toBe(false);
+    expect(afterInitialReopen).toBe(initialSnapshot);
+    expect(closedSnapshot.isClosed).toBe(true);
+    expect(afterSecondClose).toBe(closedSnapshot);
+    expect(reopenedSnapshot.isClosed).toBe(false);
+    expect(afterSecondReopen).toBe(reopenedSnapshot);
+    expect(reclosedSnapshot.isClosed).toBe(true);
+    expect(closeEvents).toBe(2);
+    expect(snapshots).toStrictEqual([closedSnapshot, reopenedSnapshot, reclosedSnapshot]);
+  });
+
+  test("close 後の add は QueueClosedError で拒否し、イベント・履歴・スナップショットを変更しない", async ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue({ maxHistory: 10 });
+    queue.close();
+    const closedSnapshot = queue.getSnapshot();
+    const recorder = recordLifecycle(queue);
+    let closeCalls = 0;
+    queue.on("close", () => {
+      closeCalls += 1;
+    });
+    const snapshots: QueueSnapshot[] = [];
+    queue.subscribe((snapshot) => {
+      snapshots.push(snapshot);
+    });
+    const fn = vi.fn(() => "never");
+
+    // 実行
+    const promise = queue.add(fn, { name: "rejected-on-close" });
+    promise.cancel("ignored-cancel");
+    await flushMicrotasks();
+
+    // 検証
+    expect(promise.status).toBe("rejected");
+    if (promise.status === "rejected") {
+      expect(promise.reason).toBeInstanceOf(QueueClosedError);
+      if (promise.reason instanceof QueueClosedError) {
+        expect(promise.reason.message).toBe("Queue is closed");
+      }
+    }
+    expect(fn).not.toHaveBeenCalled();
+    expect(recorder.events).toStrictEqual([]);
+    expect(closeCalls).toBe(0);
+    expect(snapshots).toStrictEqual([]);
+    expect(queue.getSnapshot()).toBe(closedSnapshot);
+    expect(queue.getSnapshot().tasks).toStrictEqual([]);
+    recorder.stop();
+  });
+
+  test("閉鎖中でも不正な引数は同期的に TypeError / RangeError を投げる", ({ expect }) => {
+    // 準備
+    const queue = new NinjaQueue();
+    queue.close();
+
+    // 実行
+    const invalidFn = (): void => {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- 実行時のバリデーションを検証するため、意図的に非関数を渡します。
+      queue.add(123 as never);
+    };
+    const nanPriority = (): void => {
+      queue.add(() => 1, { priority: Number.NaN });
+    };
+    const infPriority = (): void => {
+      queue.add(() => 1, { priority: Infinity });
+    };
+    const negTimeout = (): void => {
+      queue.add(() => 1, { timeoutMs: -1 });
+    };
+    const invalidPolicy = (): void => {
+      queue.add(() => 1, {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- 実行時のバリデーションを検証するため、意図的に不正値を渡します。
+        conflictPolicy: "invalid" as never,
+      });
+    };
+
+    // 検証
+    expect(invalidFn).toThrow(TypeError);
+    expect(nanPriority).toThrow(RangeError);
+    expect(infPriority).toThrow(RangeError);
+    expect(negTimeout).toThrow(RangeError);
+    expect(invalidPolicy).toThrow(RangeError);
+  });
+
+  test("閉鎖中に事前中断済み signal で add しても QueueClosedError で拒否する", ({ expect }) => {
+    // 準備
+    const queue = new NinjaQueue();
+    queue.close();
+    const controller = new AbortController();
+    controller.abort(new Error("pre-aborted"));
+    const fn = vi.fn(() => "never");
+
+    // 実行
+    const promise = queue.add(fn, {
+      name: "closed-and-aborted",
+      signal: controller.signal,
+    });
+
+    // 検証
+    expect(fn).not.toHaveBeenCalled();
+    expect(promise.status).toBe("rejected");
+    if (promise.status === "rejected") {
+      expect(promise.reason).toBeInstanceOf(QueueClosedError);
+    }
+  });
+
+  test("close は既存の queued / running タスクを完走させ、waitAll で集計できる", async ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue({
+      maxHistory: 10,
+      concurrency: 1,
+    });
+    const runningGate = createDeferred<string>();
+    const runningPromise = queue.add(() => runningGate.promise, { name: "running" });
+    await flushMicrotasks();
+    const queuedPromise = queue.add(() => "queued-done", { name: "queued" });
+
+    // 実行
+    queue.close();
+    const rejectedDuringClose = queue.add(() => "rejected");
+    const waitAllPromise = queue.waitAll();
+    runningGate.resolve("running-done");
+    const [summary, runningValue, queuedValue] = await Promise.all([
+      waitAllPromise,
+      runningPromise,
+      queuedPromise,
+    ]);
+
+    // 検証
+    expect(rejectedDuringClose.status).toBe("rejected");
+    if (rejectedDuringClose.status === "rejected") {
+      expect(rejectedDuringClose.reason).toBeInstanceOf(QueueClosedError);
+    }
+    expect(runningValue).toBe("running-done");
+    expect(queuedValue).toBe("queued-done");
+    expect(summary).toStrictEqual({
+      total: 2,
+      aborted: 0,
+      rejected: 0,
+      fulfilled: 2,
+    });
+    expect(queue.getSnapshot()).toMatchObject({
+      isIdle: true,
+      isClosed: true,
+      queuedCount: 0,
+      runningCount: 0,
+    });
+  });
+
+  test("空キューで close() と waitAll() を併用すると即座に集計 0 で解決する", async ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue();
+
+    // 実行
+    queue.close();
+    const waitAllPromise = queue.waitAll();
+
+    // 検証
+    expect(waitAllPromise.status).toBe("fulfilled");
+    await expect(waitAllPromise).resolves.toStrictEqual({
+      total: 0,
+      aborted: 0,
+      rejected: 0,
+      fulfilled: 0,
+    });
+    expect(queue.getSnapshot().isClosed).toBe(true);
+  });
+
+  test("close 後も clearQueue と abortAll で既存タスクを制御できる", async ({ expect }) => {
+    // 準備
+    const queue = new NinjaQueue({
+      maxHistory: 10,
+      concurrency: 1,
+    });
+    const runningGate = createDeferred<string>();
+    const runningPromise = queue.add(() => runningGate.promise, { name: "running" });
+    await flushMicrotasks();
+    const queuedFn = vi.fn(() => "queued");
+    const queuedPromise = queue.add(queuedFn, { name: "queued" });
+
+    // 実行
+    queue.close();
+    const cleared = queue.clearQueue("clear-after-close");
+    runningGate.resolve("running-done");
+    await expect(runningPromise).resolves.toBe("running-done");
+
+    // 検証
+    expect(cleared).toBe(1);
+    expect(queuedFn).not.toHaveBeenCalled();
+    expect(queuedPromise.status).toBe("rejected");
+    if (queuedPromise.status === "rejected") {
+      expect(queuedPromise.reason).toBe("clear-after-close");
+    }
+    expect(queue.getSnapshot().isClosed).toBe(true);
+
+    queue.reopen();
+    const secondRunningGate = createDeferred<string>();
+    const secondRunning = queue.add(() => secondRunningGate.promise, { name: "running-2" });
+    await flushMicrotasks();
+    const secondQueued = queue.add(() => "queued-2", { name: "queued-2" });
+    queue.close();
+    const abortedCount = queue.abortAll("abort-after-close");
+    secondRunningGate.resolve("late");
+    await flushMicrotasks();
+
+    expect(abortedCount).toBe(2);
+    expect(secondRunning.status).toBe("rejected");
+    expect(secondQueued.status).toBe("rejected");
+    if (secondRunning.status === "rejected") {
+      expect(secondRunning.reason).toBe("abort-after-close");
+    }
+    if (secondQueued.status === "rejected") {
+      expect(secondQueued.reason).toBe("abort-after-close");
+    }
+    expect(queue.getSnapshot()).toMatchObject({
+      isIdle: true,
+      isClosed: true,
+      queuedCount: 0,
+      runningCount: 0,
+    });
+  });
+
+  test("pause と close / reopen は独立して動作し、reopen 後は新規タスクを実行できる", async ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue({ concurrency: 1 });
+    queue.pause();
+    const existingFn = vi.fn(() => "existing");
+    const existingPromise = queue.add(existingFn, { name: "existing" });
+
+    // 実行
+    queue.close();
+    expect(queue.getSnapshot()).toMatchObject({
+      isClosed: true,
+      isPaused: true,
+      queuedCount: 1,
+    });
+
+    queue.reopen();
+    expect(queue.getSnapshot()).toMatchObject({
+      isClosed: false,
+      isPaused: true,
+      queuedCount: 1,
+    });
+    expect(existingFn).not.toHaveBeenCalled();
+
+    queue.close();
+    const rejectedWhileClosed = queue.add(() => "rejected");
+    queue.resume();
+    await expect(existingPromise).resolves.toBe("existing");
+
+    // 検証
+    expect(rejectedWhileClosed.status).toBe("rejected");
+    if (rejectedWhileClosed.status === "rejected") {
+      expect(rejectedWhileClosed.reason).toBeInstanceOf(QueueClosedError);
+    }
+    expect(queue.getSnapshot()).toMatchObject({
+      isIdle: true,
+      isClosed: true,
+      isPaused: false,
+    });
+
+    queue.reopen();
+    await expect(queue.add(() => "after-reopen", { name: "after-reopen" })).resolves.toBe(
+      "after-reopen",
+    );
+    expect(queue.getSnapshot()).toMatchObject({
+      isIdle: true,
+      isClosed: false,
+    });
+  });
+
+  test("close リスナー内では isClosed が true であり、add は QueueClosedError で拒否される", async ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue();
+    let closedInsideListener: boolean | undefined;
+    let promiseInsideListener: ReturnType<NinjaQueue["add"]> | undefined;
+    const fn = vi.fn(() => "never");
+    queue.on("close", () => {
+      closedInsideListener = queue.getSnapshot().isClosed;
+      promiseInsideListener = queue.add(fn);
+    });
+
+    // 実行
+    queue.close();
+    await flushMicrotasks();
+
+    // 検証
+    expect(closedInsideListener).toBe(true);
+    expect(fn).not.toHaveBeenCalled();
+    expect(promiseInsideListener?.status).toBe("rejected");
+    if (promiseInsideListener?.status === "rejected") {
+      expect(promiseInsideListener.reason).toBeInstanceOf(QueueClosedError);
+    }
+  });
+
+  test("close リスナー内で reopen を呼ぶと close 完了後の状態が isClosed: false に収束する", ({
+    expect,
+  }) => {
+    // 準備
+    const queue = new NinjaQueue();
+    const snapshots: QueueSnapshot[] = [];
+    queue.subscribe((snapshot) => {
+      snapshots.push(snapshot);
+    });
+    queue.on("close", () => {
+      queue.reopen();
+    });
+
+    // 実行
+    queue.close();
+
+    // 検証
+    expect(queue.getSnapshot().isClosed).toBe(false);
+    expect(snapshots.at(-1)).toBe(queue.getSnapshot());
+    expect(snapshots.at(-1)?.isClosed).toBe(false);
+    expect(snapshots).toHaveLength(1);
+  });
+
+  test("close リスナーが例外を投げても閉鎖と購読通知が完了する", ({ expect }) => {
+    // 準備
+    const queue = new NinjaQueue();
+    const snapshots: QueueSnapshot[] = [];
+    queue.subscribe((snapshot) => {
+      snapshots.push(snapshot);
+    });
+    queue.on("close", throwListenerError);
+
+    // 実行
+    queue.close();
+
+    // 検証
+    expect(queue.getSnapshot().isClosed).toBe(true);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]?.isClosed).toBe(true);
   });
 });

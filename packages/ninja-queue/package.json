@@ -1,10 +1,26 @@
 {
   "name": "ninja-queue",
   "version": "0.0.0",
-  "description": "Isomorphic TypeScript package for server and client.",
+  "description": "Priority-aware asynchronous task queue with concurrency control, cancellation, timeouts, conflict policies, and observable snapshots.",
+  "keywords": [
+    "abort-signal",
+    "async",
+    "cancellation",
+    "concurrency",
+    "priority",
+    "queue",
+    "task-queue",
+    "timeout",
+    "typescript"
+  ],
   "homepage": "https://tai-kun.github.io/ninja-queue/",
+  "bugs": {
+    "url": "https://github.com/tai-kun/ninja-queue/issues"
+  },
   "license": "MIT",
+  "author": "tai-kun",
   "repository": {
+    "type": "git",
     "url": "git+https://github.com/tai-kun/ninja-queue.git",
     "directory": "packages/ninja-queue"
   },
