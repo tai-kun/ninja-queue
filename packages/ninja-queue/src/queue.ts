@@ -27,62 +27,64 @@ let nextTaskSequence = 0;
 const MAX_PUBLISH_PASSES = 100;
 const MAX_REPLACE_ABORT_PASSES = 100;
 
-interface TaskRecord {
+type TaskRecord = {
+  readonly fn: TaskFunction<unknown>;
   readonly id: string;
   readonly seq: number;
   readonly name: string | undefined;
+  readonly reject: (reason?: unknown) => void;
+  readonly context: TaskContext;
+  readonly resolve: (value: unknown) => void;
   readonly priority: number;
   readonly createdAt: number;
-  readonly fn: TaskFunction<unknown>;
-  readonly context: TaskContext;
+  readonly timeoutMs: number | undefined;
   readonly controller: AbortController;
   readonly externalSignal: AbortSignal | undefined;
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (reason?: unknown) => void;
-  readonly timeoutMs: number | undefined;
+
+  timer: ReturnType<typeof setTimeout> | undefined;
   status: TaskStatus;
+  invoked: boolean;
+  slotHeld: boolean;
+  snapshot: TaskSnapshot;
   startedAt: number | undefined;
   finishedAt: number | undefined;
   abortRequested: boolean;
-  invoked: boolean;
-  slotHeld: boolean;
-  timer: ReturnType<typeof setTimeout> | undefined;
   removeExternalListener: (() => void) | undefined;
-  snapshot: TaskSnapshot;
-}
+};
 
-interface HistoryEntry {
+type HistoryEntry = {
   readonly seq: number;
   readonly snapshot: TaskSnapshot;
-}
+};
 
-interface TaskSnapshotDraft {
-  createdAt: number;
-  finishedAt?: number;
+type TaskSnapshotDraft = {
   id: string;
   name?: string;
-  priority: number;
-  startedAt?: number;
   status: TaskStatus;
-}
+  priority: number;
+  createdAt: number;
+  startedAt?: number;
+  finishedAt?: number;
+};
 
-interface TaskContextDraft {
+type TaskContextDraft = {
   id: string;
   name?: string;
   signal: AbortSignal;
-}
+};
 
-interface Waiter {
-  readonly pendingIds: Set<string>;
-  aborted: number;
-  fulfilled: number;
-  rejected: number;
-  total: number;
-  readonly resolve: (summary: WaitSummary) => void;
+type Waiter = {
   readonly reject: (reason?: unknown) => void;
-  detachSignal: (() => void) | undefined;
+  readonly resolve: (summary: WaitSummary) => void;
+  readonly pendingIds: Set<string>;
+
   done: boolean;
-}
+  total: number;
+  aborted: number;
+  rejected: number;
+  fulfilled: number;
+  detachSignal: (() => void) | undefined;
+};
 
 function isRegExp(value: TaskMatcher): value is RegExp {
   // oxlint-disable-next-line @nkzw/no-instanceof -- ブラウザー互換かつ Symbol.toStringTag による誤判定を避けるため instanceof を使用します。
@@ -211,11 +213,7 @@ function swallowRejection(promise: Promise<unknown>): void {
   promise.catch(noop);
 }
 
-/**
- * 優先度制御、同時実行数制限、競合解決、中断、待機を備えた非同期タスクキューです。
- *
- * 病的な再入による無限ループやスタックオーバーフローを防ぐため、スナップショット配信（`publish`）および `conflictPolicy: "replace"` による中断の各処理にはそれぞれ 100 回の安全上限を設けています。
- */
+/** [Document](https://tai-kun.github.io/ninja-queue/guides/#architecture-overview) */
 export class NinjaQueue {
   #active: TaskRecord[] = [];
   #closed = false;
@@ -237,12 +235,7 @@ export class NinjaQueue {
   #subscribers: Set<(snapshot: QueueSnapshot) => void> = new Set();
   #waiters: Set<Waiter> = new Set();
 
-  /**
-   * {@link NinjaQueue} インスタンスを生成します。
-   *
-   * @param options キューの初期化オプションです。
-   * @throws {RangeError} `concurrency`、`maxHistory`、`defaultTimeoutMs`、または `defaultConflictPolicy` が許容範囲外のときに送出します。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/errors-and-api/#type-ninja-queue-options) */
   public constructor(options: NinjaQueueOptions = {}) {
     const {
       autoStart = true,
@@ -266,16 +259,7 @@ export class NinjaQueue {
     this.#paused = !autoStart;
   }
 
-  /**
-   * マッチャーに一致するアクティブなタスクを中断します。
-   *
-   * 述語関数が投げた例外は同期的に伝播します。実行中に中断されたタスクの並列枠は、基になるタスク関数が settle するまで保持されます。
-   *
-   * @param matcher 中断対象を判定するタスク名、正規表現、または述語関数です。
-   * @param reason 中断理由です。省略時は {@link TaskAbortedError} を使用します。
-   * @returns 中断されたタスク数です。
-   * @throws {TypeError} `matcher` が文字列、`RegExp`、または関数でないときに送出します。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/cancellation-and-timeouts/#bulk-abort-and-clear) */
   public abort(matcher: TaskMatcher, reason?: unknown): number {
     assertMatcher(matcher);
     const normalizedMatcher = normalizeMatcher(matcher);
@@ -303,28 +287,12 @@ export class NinjaQueue {
     return count;
   }
 
-  /**
-   * アクティブなすべてのタスクを中断します。
-   *
-   * @param reason 中断理由です。省略時は {@link TaskAbortedError} を使用します。
-   * @returns 中断されたタスク数です。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/cancellation-and-timeouts/#bulk-abort-and-clear) */
   public abortAll(reason?: unknown): number {
     return this.abort(() => true, reason);
   }
 
-  /**
-   * タスクをキューへ追加し、結果を解決する {@link TaskPromise} を返します。
-   *
-   * 同期値を返すタスク関数でもマイクロタスクを経由して settle します。`close()` によりキューが閉鎖中の場合は {@link QueueClosedError} で拒否される {@link TaskPromise} を返します。`conflictPolicy: "replace"` が再入して古いタスクが増え続ける場合、中断パスは最大 100 回で打ち切ります。
-   *
-   * @template T タスクが完了時に返す値の型です。
-   * @param fn 実行するタスク関数です。
-   * @param options タスク登録オプションです。
-   * @returns 個別キャンセル用の `cancel()` を備えた {@link TaskPromise} です。
-   * @throws {TypeError} `fn` が関数でないときに送出します。
-   * @throws {RangeError} `priority`、`timeoutMs`、または `conflictPolicy` が許容範囲外のときに送出します。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/errors-and-api/#methods) */
   public add<T>(fn: TaskFunction<T>, options: AddTaskOptions = {}): TaskPromise<T> {
     if (typeof fn !== "function") {
       throw new TypeError("fn must be a function");
@@ -355,7 +323,10 @@ export class NinjaQueue {
         const conflicts = this.#active.filter((record) => record.name === name);
 
         if (policy === "ignore" && conflicts.length > 0) {
-          return attachCancel(NinjaPromise.reject<T>(new TaskIgnoredError(name)), noop);
+          return attachCancel(
+            NinjaPromise.reject<T>(new TaskIgnoredError({ taskName: name })),
+            noop,
+          );
         }
         if (policy === "replace") {
           const reason = new TaskAbortedError();
@@ -463,14 +434,7 @@ export class NinjaQueue {
     }
   }
 
-  /**
-   * 起動待ち（`queued`）状態のタスクをすべて中断してキューから取り除きます。
-   *
-   * 既に実行中（`running`）のタスクは中断しません。
-   *
-   * @param reason 中断理由です。省略時は {@link TaskAbortedError} を使用します。
-   * @returns 中断された待機タスク数です。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/cancellation-and-timeouts/#bulk-abort-and-clear) */
   public clearQueue(reason?: unknown): number {
     const abortReason = reason === undefined ? new TaskAbortedError() : reason;
     let count = 0;
@@ -493,11 +457,7 @@ export class NinjaQueue {
     return count;
   }
 
-  /**
-   * 新規タスクの受付を閉鎖します。
-   *
-   * 既に閉鎖中の場合は何もしません（`"close"` イベントやスナップショット通知も発火しません）。既に登録されている `queued` / `running` 状態のタスクは中断せずそのまま継続します。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#graceful-shutdown) */
   public close(): void {
     if (this.#closed) {
       return;
@@ -509,13 +469,7 @@ export class NinjaQueue {
     this.#publish();
   }
 
-  /**
-   * キューとタスクの現在状態を表す不変スナップショットを取得します。
-   *
-   * `maxHistory` が `0` より大きい場合は完了順に直近 N 件の終端済み履歴を含みますが、`tasks` の並び順は厳密な公開契約ではありません。また、実行中に中断されたタスクが settle するまでは `tasks` が空でも `runningCount > 0`、`isIdle: false` となる場合があります。
-   *
-   * @returns 現在の {@link QueueSnapshot} です。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#snapshots-and-subscribe) */
   public getSnapshot(): QueueSnapshot {
     if (this.#snapshot === undefined) {
       this.#snapshot = this.#buildSnapshot();
@@ -524,16 +478,7 @@ export class NinjaQueue {
     return this.#snapshot;
   }
 
-  /**
-   * キューのライフサイクルイベントを購読します。
-   *
-   * 同一の関数参照を重複登録した場合は重複排除され、返された解除関数を 1 回呼ぶと登録が解除されます。また、`task:queued` などのイベント発火には明示的な再入上限がないため、リスナー内で無条件にタスクを追加し続けないでください。
-   *
-   * @template K 購読するイベント名です。
-   * @param event 購読するイベント名です。
-   * @param listener イベント発火時に呼び出されるリスナーです。
-   * @returns この登録を解除する関数です。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#events-and-on) */
   public on<K extends keyof QueueEventMap>(event: K, listener: QueueEventMap[K]): () => void {
     let listeners = this.#eventListeners.get(event);
 
@@ -550,11 +495,7 @@ export class NinjaQueue {
     };
   }
 
-  /**
-   * 新規タスクおよび待機中タスクの起動を一時停止します。
-   *
-   * 既に実行中のタスクはそのまま継続します。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/scheduling/#pause-and-resume) */
   public pause(): void {
     if (this.#paused) {
       return;
@@ -565,11 +506,7 @@ export class NinjaQueue {
     this.#publish();
   }
 
-  /**
-   * 閉鎖中のキューを再び開き、新規タスクの受付を再開します。
-   *
-   * 既に受付可能な状態の場合は何もしません。`isPaused` 状態には影響しません。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#graceful-shutdown) */
   public reopen(): void {
     if (!this.#closed) {
       return;
@@ -580,7 +517,7 @@ export class NinjaQueue {
     this.#publish();
   }
 
-  /** 一時停止中のキューを再開し、空き並列枠に応じて待機中タスクを起動します。 */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/scheduling/#pause-and-resume) */
   public resume(): void {
     if (!this.#paused) {
       return;
@@ -592,14 +529,7 @@ export class NinjaQueue {
     this.#pump();
   }
 
-  /**
-   * 最大同時実行数を動的に変更します。
-   *
-   * 増加させた場合は空き並列枠に応じて待機中タスクを即座に起動します。減少させた場合も、既に実行中のタスクは中断しません。
-   *
-   * @param concurrency 新しい最大同時実行数です。`1` 以上の整数または `Infinity` を指定します。
-   * @throws {RangeError} `concurrency` が `1` 以上の整数または `Infinity` でないときに送出します。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/scheduling/#dynamic-concurrency) */
   public setConcurrency(concurrency: number): void {
     assertConcurrency(concurrency);
     if (concurrency === this.#concurrency) {
@@ -612,14 +542,7 @@ export class NinjaQueue {
     this.#pump();
   }
 
-  /**
-   * キューのスナップショット変更を購読します。
-   *
-   * 同一の関数参照を重複登録した場合は重複排除され、返された解除関数を 1 回呼ぶと登録が解除されます。購読者内で状態が連続変更された場合、配信パスは最大 100 回で打ち切ります。
-   *
-   * @param listener スナップショット更新時に呼び出されるコールバックです。
-   * @returns この購読を解除する関数です。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#snapshots-and-subscribe) */
   public subscribe(listener: (snapshot: QueueSnapshot) => void): () => void {
     this.#subscribers.add(listener);
 
@@ -628,16 +551,7 @@ export class NinjaQueue {
     };
   }
 
-  /**
-   * 呼び出し時点でマッチャーに一致するアクティブなタスクがすべて終端するまで待機します。
-   *
-   * 一致するアクティブタスクが 0 件の場合は即座に解決します。走査中に述語関数が投げた例外は同期的に伝播します。
-   *
-   * @param matcher 待機対象を判定するタスク名、正規表現、または述語関数です。
-   * @param options 待機オプションです。
-   * @returns 追跡されたタスクの集計結果を解決する `NinjaPromise<WaitSummary>` です。
-   * @throws {TypeError} `matcher` が文字列、`RegExp`、または関数でないときに送出します。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#wait-and-wait-all) */
   public wait(matcher: TaskMatcher, options: WaitOptions = {}): NinjaPromise<WaitSummary> {
     assertMatcher(matcher);
     const normalizedMatcher = normalizeMatcher(matcher);
@@ -720,14 +634,7 @@ export class NinjaQueue {
     return promise;
   }
 
-  /**
-   * 呼び出し時点でアクティブなすべてのタスクが終端するまで待機します。
-   *
-   * アクティブなタスクが 0 件の場合は即座に解決します。
-   *
-   * @param options 待機オプションです。
-   * @returns 追跡されたタスクの集計結果を解決する `NinjaPromise<WaitSummary>` です。
-   */
+  /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#wait-and-wait-all) */
   public waitAll(options: WaitOptions = {}): NinjaPromise<WaitSummary> {
     return this.wait(() => true, options);
   }
@@ -776,7 +683,7 @@ export class NinjaQueue {
       if (next > 0) {
         this.#armTimeout(record, timeoutMs, next);
       } else {
-        this.#abortTask(record, new TaskTimeoutError(timeoutMs));
+        this.#abortTask(record, new TaskTimeoutError({ timeoutMs }));
       }
     }, delay);
   }
@@ -1181,7 +1088,7 @@ export class NinjaQueue {
       return;
     }
     if (timeoutMs === 0) {
-      this.#abortTask(record, new TaskTimeoutError(0));
+      this.#abortTask(record, new TaskTimeoutError({ timeoutMs: 0 }));
 
       return;
     }

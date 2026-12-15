@@ -1,3 +1,4 @@
+import type { ErrorMeta, ErrorOptions } from "i18n-error-base";
 import type { NinjaPromise } from "ninja-promise";
 import { test, describe, expectTypeOf } from "vite-plus/test";
 
@@ -23,6 +24,10 @@ import type {
   AddTaskOptions,
   ConflictPolicy,
   NinjaQueueOptions,
+  TaskIgnoredErrorArgs,
+  TaskIgnoredErrorMeta,
+  TaskTimeoutErrorArgs,
+  TaskTimeoutErrorMeta,
 } from "../src/index.js";
 
 describe("公開型の契約", () => {
@@ -230,28 +235,37 @@ describe("公開型の契約", () => {
 
   test("5 つのエラークラスのコンストラクターとプロパティ型が公開契約を満たす", () => {
     // 検証
-    expectTypeOf(NinjaQueueError).toBeConstructibleWith("error");
-    expectTypeOf(NinjaQueueError).toBeConstructibleWith("error", { cause: new Error("root") });
     expectTypeOf<NinjaQueueError>().toExtend<Error>();
+    expectTypeOf<NinjaQueueError>().toHaveProperty("meta").toEqualTypeOf<ErrorMeta | undefined>();
 
     expectTypeOf(TaskAbortedError).toBeConstructibleWith();
-    expectTypeOf(TaskAbortedError).toBeConstructibleWith("aborted");
-    expectTypeOf(TaskAbortedError).toBeConstructibleWith("aborted", { cause: "reason" });
+    expectTypeOf(TaskAbortedError).toBeConstructibleWith({ cause: "reason" });
     expectTypeOf<TaskAbortedError>().toExtend<NinjaQueueError>();
 
-    expectTypeOf(TaskTimeoutError).toBeConstructibleWith(100);
-    expectTypeOf(TaskTimeoutError).toBeConstructibleWith(100, { cause: "timeout" });
+    expectTypeOf(TaskTimeoutError).toBeConstructibleWith({ timeoutMs: 100 });
+    expectTypeOf(TaskTimeoutError).toBeConstructibleWith({
+      cause: "timeout",
+      timeoutMs: 100,
+    });
     expectTypeOf<TaskTimeoutError>().toExtend<NinjaQueueError>();
     expectTypeOf<TaskTimeoutError>().toHaveProperty("timeoutMs").toBeNumber();
+    expectTypeOf<TaskTimeoutError>().toHaveProperty("meta").toEqualTypeOf<TaskTimeoutErrorMeta>();
+    expectTypeOf<TaskTimeoutErrorMeta>().toExtend<ErrorMeta>();
+    expectTypeOf<TaskTimeoutErrorArgs>().toEqualTypeOf<TaskTimeoutErrorMeta & ErrorOptions>();
 
-    expectTypeOf(TaskIgnoredError).toBeConstructibleWith("job");
-    expectTypeOf(TaskIgnoredError).toBeConstructibleWith("job", { cause: "ignored" });
+    expectTypeOf(TaskIgnoredError).toBeConstructibleWith({ taskName: "job" });
+    expectTypeOf(TaskIgnoredError).toBeConstructibleWith({
+      cause: "ignored",
+      taskName: "job",
+    });
     expectTypeOf<TaskIgnoredError>().toExtend<NinjaQueueError>();
     expectTypeOf<TaskIgnoredError>().toHaveProperty("taskName").toBeString();
+    expectTypeOf<TaskIgnoredError>().toHaveProperty("meta").toEqualTypeOf<TaskIgnoredErrorMeta>();
+    expectTypeOf<TaskIgnoredErrorMeta>().toExtend<ErrorMeta>();
+    expectTypeOf<TaskIgnoredErrorArgs>().toEqualTypeOf<TaskIgnoredErrorMeta & ErrorOptions>();
 
     expectTypeOf(QueueClosedError).toBeConstructibleWith();
-    expectTypeOf(QueueClosedError).toBeConstructibleWith("closed");
-    expectTypeOf(QueueClosedError).toBeConstructibleWith("closed", { cause: "reason" });
+    expectTypeOf(QueueClosedError).toBeConstructibleWith({ cause: "reason" });
     expectTypeOf<QueueClosedError>().toExtend<NinjaQueueError>();
   });
 
@@ -279,6 +293,26 @@ describe("公開型の契約", () => {
       snapshot.tasks = [];
       // @ts-expect-error QueueSnapshot.isClosed は読み取り専用である。
       snapshot.isClosed = true;
+    };
+
+    // 検証
+    expectTypeOf(invalidUsages).toBeFunction();
+  });
+
+  test("エラーメッセージをコンストラクター引数で可変にできない", () => {
+    // 準備
+    const message = "custom message";
+    const invalidUsages = (): void => {
+      // @ts-expect-error TaskAbortedError はメッセージ引数を受け取れない。
+      new TaskAbortedError(message);
+      // @ts-expect-error TaskTimeoutError は args オブジェクトのみを受け取れる。
+      new TaskTimeoutError(100);
+      // @ts-expect-error TaskIgnoredError は args オブジェクトのみを受け取れる。
+      new TaskIgnoredError(message);
+      // @ts-expect-error QueueClosedError はメッセージ引数を受け取れない。
+      new QueueClosedError(message);
+      // @ts-expect-error NinjaQueueError の既定型はメッセージ引数を受け取れない。
+      new NinjaQueueError(message);
     };
 
     // 検証

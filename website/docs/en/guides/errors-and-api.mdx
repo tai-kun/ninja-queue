@@ -20,11 +20,33 @@ classDiagram
 
 | Class | `name` Property | Extra Properties | Constructor and Usage |
 | --- | --- | --- | --- |
-| `NinjaQueueError` | `"NinjaQueueError"` | — | `(message: string, options?: ErrorOptions)`. Base error class for all queue errors. |
-| `TaskAbortedError` | `"TaskAbortedError"` | — | `(message = "Task was aborted", options?: ErrorOptions)`. Default rejection reason for `cancel()`, `abort()`, `abortAll()`, `clearQueue()`, and `conflictPolicy: "replace"`. |
-| `TaskTimeoutError` | `"TaskTimeoutError"` | `readonly timeoutMs: number` | `(timeoutMs: number, options?: ErrorOptions)`. Formats message as `` `Task timed out after ${timeoutMs}ms` `` and serves as the rejection reason on timeout. |
-| `TaskIgnoredError` | `"TaskIgnoredError"` | `readonly taskName: string` | `(taskName: string, options?: ErrorOptions)`. Formats message as `` `Task "${taskName}" was ignored due to conflictPolicy: "ignore"` `` when a conflicting named task is skipped. |
-| `QueueClosedError` | `"QueueClosedError"` | — | `(message = "Queue is closed", options?: ErrorOptions)`. Rejection reason when calling `add()` on a queue closed via `close()`. |
+| `NinjaQueueError` | `"NinjaQueueError"` | — | Base class (no public constructor for customizing the message). Base error class for all queue errors. |
+| `TaskAbortedError` | `"TaskAbortedError"` | — | `(options?: ErrorOptions)`. Defaults to the message `"Task was aborted"`. Default rejection reason for `cancel()`, `abort()`, `abortAll()`, `clearQueue()`, and `conflictPolicy: "replace"`. |
+| `TaskTimeoutError` | `"TaskTimeoutError"` | `readonly timeoutMs: number` | `(args: TaskTimeoutErrorArgs)`. Defaults to formatting the message as `` `Task timed out after ${timeoutMs}ms` `` and serves as the rejection reason on timeout. |
+| `TaskIgnoredError` | `"TaskIgnoredError"` | `readonly taskName: string` | `(args: TaskIgnoredErrorArgs)`. Defaults to formatting the message as `` `Task "${taskName}" was ignored due to conflictPolicy: "ignore"` `` when a conflicting named task is skipped. |
+| `QueueClosedError` | `"QueueClosedError"` | — | `(options?: ErrorOptions)`. Defaults to the message `"Queue is closed"`. Rejection reason when calling `add()` on a queue closed via `close()`. |
+
+The metadata and args types used by `TaskTimeoutError` and `TaskIgnoredError` are exported from the package root.
+
+| Type | Definition |
+| --- | --- |
+| `TaskTimeoutErrorMeta` | `{ readonly timeoutMs: number }` |
+| `TaskTimeoutErrorArgs` | `TaskTimeoutErrorMeta & ErrorOptions` |
+| `TaskIgnoredErrorMeta` | `{ readonly taskName: string }` |
+| `TaskIgnoredErrorArgs` | `TaskIgnoredErrorMeta & ErrorOptions` |
+
+Error messages cannot be changed through constructor arguments; the default English message is used. Message language can be switched with `setErrorMessage`, re-exported from `ninja-queue`, and Valibot's `setGlobalConfig({ lang })` (the default is `"en"`, and Japanese `"ja"` is registered out of the box).
+
+```ts i18n-error.ts lineNumbers
+import { setErrorMessage, TaskAbortedError } from "ninja-queue";
+import { setGlobalConfig } from "valibot";
+
+setGlobalConfig({ lang: "ja" });
+console.log(new TaskAbortedError().message); // "タスクは中断されました"
+
+setErrorMessage(TaskAbortedError, "Custom message", "ja");
+console.log(new TaskAbortedError().message); // "Custom message"
+```
 
 ```ts errors.ts lineNumbers
 import {

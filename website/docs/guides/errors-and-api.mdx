@@ -20,11 +20,33 @@ classDiagram
 
 | クラス名 | `name` プロパティー | 追加プロパティー | コンストラクター・発生契機 |
 | --- | --- | --- | --- |
-| `NinjaQueueError` | `"NinjaQueueError"` | — | `(message: string, options?: ErrorOptions)`。すべてのキュー固有エラーの基底クラスです。 |
-| `TaskAbortedError` | `"TaskAbortedError"` | — | `(message = "Task was aborted", options?: ErrorOptions)`。`cancel()`、`abort()`、`abortAll()`、`clearQueue()`、`conflictPolicy: "replace"` で `reason` を省略したときの既定の拒否理由です。 |
-| `TaskTimeoutError` | `"TaskTimeoutError"` | `readonly timeoutMs: number` | `(timeoutMs: number, options?: ErrorOptions)`。メッセージは `` `Task timed out after ${timeoutMs}ms` `` になり、`timeoutMs` / `defaultTimeoutMs` によるタイムアウト発生時の拒否理由になります。 |
-| `TaskIgnoredError` | `"TaskIgnoredError"` | `readonly taskName: string` | `(taskName: string, options?: ErrorOptions)`。メッセージは `` `Task "${taskName}" was ignored due to conflictPolicy: "ignore"` `` になり、`conflictPolicy: "ignore"` によってタスクがスキップされたときの拒否理由になります。 |
-| `QueueClosedError` | `"QueueClosedError"` | — | `(message = "Queue is closed", options?: ErrorOptions)`。`close()` により閉鎖中のキューへ `add()` でタスクを追加しようとしたときの拒否理由です。 |
+| `NinjaQueueError` | `"NinjaQueueError"` | — | 基底クラス（メッセージを可変にする公開コンストラクターは持ちません）。すべてのキュー固有エラーの基底クラスです。 |
+| `TaskAbortedError` | `"TaskAbortedError"` | — | `(options?: ErrorOptions)`。既定のメッセージは `"Task was aborted"` です。`cancel()`、`abort()`、`abortAll()`、`clearQueue()`、`conflictPolicy: "replace"` で `reason` を省略したときの既定の拒否理由です。 |
+| `TaskTimeoutError` | `"TaskTimeoutError"` | `readonly timeoutMs: number` | `(args: TaskTimeoutErrorArgs)`。既定のメッセージは `` `Task timed out after ${timeoutMs}ms` `` になり、`timeoutMs` / `defaultTimeoutMs` によるタイムアウト発生時の拒否理由になります。 |
+| `TaskIgnoredError` | `"TaskIgnoredError"` | `readonly taskName: string` | `(args: TaskIgnoredErrorArgs)`。既定のメッセージは `` `Task "${taskName}" was ignored due to conflictPolicy: "ignore"` `` になり、`conflictPolicy: "ignore"` によってタスクがスキップされたときの拒否理由になります。 |
+| `QueueClosedError` | `"QueueClosedError"` | — | `(options?: ErrorOptions)`。既定のメッセージは `"Queue is closed"` です。`close()` により閉鎖中のキューへ `add()` でタスクを追加しようとしたときの拒否理由です。 |
+
+`TaskTimeoutError` と `TaskIgnoredError` の引数に使うメタデータ型と args 型は、パッケージルートから公開されています。
+
+| 型 | 定義 |
+| --- | --- |
+| `TaskTimeoutErrorMeta` | `{ readonly timeoutMs: number }` |
+| `TaskTimeoutErrorArgs` | `TaskTimeoutErrorMeta & ErrorOptions` |
+| `TaskIgnoredErrorMeta` | `{ readonly taskName: string }` |
+| `TaskIgnoredErrorArgs` | `TaskIgnoredErrorMeta & ErrorOptions` |
+
+エラーメッセージはコンストラクター引数では変更できず、既定の英語メッセージが使われます。メッセージの言語は、`ninja-queue` から再エクスポートされる `setErrorMessage` と、Valibot の `setGlobalConfig({ lang })` で切り替えられます（既定は `"en"` で、日本語 `"ja"` は登録済みです）。
+
+```ts i18n-error.ts lineNumbers
+import { setErrorMessage, TaskAbortedError } from "ninja-queue";
+import { setGlobalConfig } from "valibot";
+
+setGlobalConfig({ lang: "ja" });
+console.log(new TaskAbortedError().message); // "タスクは中断されました"
+
+setErrorMessage(TaskAbortedError, "独自のメッセージ", "ja");
+console.log(new TaskAbortedError().message); // "独自のメッセージ"
+```
 
 ```ts errors.ts lineNumbers
 import {

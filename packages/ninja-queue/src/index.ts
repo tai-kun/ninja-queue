@@ -1,15 +1,18 @@
-/**
- * 優先度制御、同時実行数制限、競合解決、中断、待機を備えた非同期タスクキューを提供します。
- *
- * @packageDocumentation
- */
+/** [Document](https://tai-kun.github.io/ninja-queue/getting-started/#overview) */
 
 export {
   NinjaQueueError,
+  setErrorMessage,
   QueueClosedError,
   TaskAbortedError,
   TaskIgnoredError,
   TaskTimeoutError,
+} from "./errors.js";
+export type {
+  TaskIgnoredErrorArgs,
+  TaskIgnoredErrorMeta,
+  TaskTimeoutErrorArgs,
+  TaskTimeoutErrorMeta,
 } from "./errors.js";
 export { NinjaQueue } from "./queue.js";
 export type {

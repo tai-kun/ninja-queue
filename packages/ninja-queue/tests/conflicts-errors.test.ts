@@ -1,8 +1,11 @@
-import { vi, test, describe } from "vite-plus/test";
+import { I18nErrorBase } from "i18n-error-base";
+import { setGlobalConfig } from "valibot";
+import { vi, test, describe, beforeEach } from "vite-plus/test";
 
 import {
   NinjaQueue,
   NinjaQueueError,
+  setErrorMessage,
   QueueClosedError,
   TaskAbortedError,
   TaskIgnoredError,
@@ -11,6 +14,10 @@ import {
 import type { TaskContext, TaskPromise } from "../src/index.js";
 import { findTask, createDeferred, flushMicrotasks } from "./helpers.js";
 import type { Deferred } from "./helpers.js";
+
+beforeEach(() => {
+  setGlobalConfig({ lang: "en" });
+});
 
 describe("conflictPolicy: allow", () => {
   test("既定値は allow で同名タスクを中断せず並行実行する", async ({ expect }) => {
@@ -1074,46 +1081,37 @@ describe("conflictPolicy と事前中断の順序", () => {
 describe("エラークラス", () => {
   test("スタンドアロンで生成でき、名前とメッセージを保持する", ({ expect }) => {
     // 準備
-    const baseMessage = "base error";
-    const abortMessage = "custom abort";
-    const closedMessage = "custom closed";
     const timeoutMs = 150;
     const taskName = "job";
 
     // 実行
-    const base = new NinjaQueueError(baseMessage);
-    const aborted = new TaskAbortedError(abortMessage);
-    const defaultAborted = new TaskAbortedError();
-    const timeout = new TaskTimeoutError(timeoutMs);
-    const ignored = new TaskIgnoredError(taskName);
-    const closed = new QueueClosedError(closedMessage);
-    const defaultClosed = new QueueClosedError();
+    const aborted = new TaskAbortedError();
+    const timeout = new TaskTimeoutError({ timeoutMs });
+    const ignored = new TaskIgnoredError({ taskName });
+    const closed = new QueueClosedError();
 
     // 検証
-    expect(base.name).toBe("NinjaQueueError");
-    expect(base.message).toBe(baseMessage);
+    expect(NinjaQueueError.prototype.name).toBe("NinjaQueueError");
     expect(aborted.name).toBe("TaskAbortedError");
-    expect(aborted.message).toBe(abortMessage);
-    expect(defaultAborted.message).toBe("Task was aborted");
+    expect(aborted.message).toBe("Task was aborted");
     expect(timeout.name).toBe("TaskTimeoutError");
     expect(timeout.message).toBe("Task timed out after 150ms");
     expect(timeout.timeoutMs).toBe(150);
+    expect(timeout.meta).toStrictEqual({ timeoutMs });
     expect(ignored.name).toBe("TaskIgnoredError");
     expect(ignored.taskName).toBe("job");
     expect(ignored.message).toBe('Task "job" was ignored due to conflictPolicy: "ignore"');
+    expect(ignored.meta).toStrictEqual({ taskName });
     expect(closed.name).toBe("QueueClosedError");
-    expect(closed.message).toBe(closedMessage);
-    expect(defaultClosed.name).toBe("QueueClosedError");
-    expect(defaultClosed.message).toBe("Queue is closed");
+    expect(closed.message).toBe("Queue is closed");
   });
 
   test("各エラーは NinjaQueueError と Error を継承する", ({ expect }) => {
     // 準備
     const errors = [
-      new NinjaQueueError("base"),
       new TaskAbortedError(),
-      new TaskTimeoutError(10),
-      new TaskIgnoredError("job"),
+      new TaskTimeoutError({ timeoutMs: 10 }),
+      new TaskIgnoredError({ taskName: "job" }),
       new QueueClosedError(),
     ];
 
@@ -1126,6 +1124,7 @@ describe("エラークラス", () => {
 
     // 検証
     for (const result of results) {
+      expect(result.error).toBeInstanceOf(I18nErrorBase);
       expect(result.isNinjaQueueError).toBe(true);
       expect(result.isError).toBe(true);
       expect(typeof result.error.stack).toBe("string");
@@ -1137,21 +1136,51 @@ describe("エラークラス", () => {
     const cause = new Error("root cause");
 
     // 実行
-    const base = new NinjaQueueError("base", { cause });
-    const aborted = new TaskAbortedError("custom abort", { cause });
-    const timeout = new TaskTimeoutError(250, { cause });
-    const ignored = new TaskIgnoredError("sync:profile", { cause });
-    const closed = new QueueClosedError("custom closed", { cause });
+    const aborted = new TaskAbortedError({ cause });
+    const timeout = new TaskTimeoutError({
+      cause,
+      timeoutMs: 250,
+    });
+    const ignored = new TaskIgnoredError({
+      cause,
+      taskName: "sync:profile",
+    });
+    const closed = new QueueClosedError({ cause });
 
     // 検証
-    expect(base.cause).toBe(cause);
     expect(aborted.cause).toBe(cause);
-    expect(aborted.message).toBe("custom abort");
+    expect(aborted.message).toBe("Task was aborted");
     expect(timeout.cause).toBe(cause);
     expect(timeout.timeoutMs).toBe(250);
+    expect(timeout.meta).toStrictEqual({ timeoutMs: 250 });
     expect(ignored.cause).toBe(cause);
     expect(ignored.taskName).toBe("sync:profile");
+    expect(ignored.meta).toStrictEqual({ taskName: "sync:profile" });
     expect(closed.cause).toBe(cause);
-    expect(closed.message).toBe("custom closed");
+    expect(closed.message).toBe("Queue is closed");
+  });
+
+  test("lang が ja の場合は日本語メッセージを返す", ({ expect }) => {
+    // 準備
+    setGlobalConfig({ lang: "ja" });
+
+    // 実行
+    const aborted = new TaskAbortedError();
+    const timeout = new TaskTimeoutError({ timeoutMs: 150 });
+    const ignored = new TaskIgnoredError({ taskName: "job" });
+    const closed = new QueueClosedError();
+
+    // 検証
+    expect(aborted.message).toBe("タスクは中断されました");
+    expect(timeout.message).toBe("タスクは 150ms 後にタイムアウトしました");
+    expect(timeout.meta).toStrictEqual({ timeoutMs: 150 });
+    expect(ignored.message).toBe('タスク "job" は conflictPolicy: "ignore" により無視されました');
+    expect(ignored.meta).toStrictEqual({ taskName: "job" });
+    expect(closed.message).toBe("キューは閉鎖されています");
+  });
+
+  test("setErrorMessage が公開エクスポートされている", ({ expect }) => {
+    // 検証
+    expect(typeof setErrorMessage).toBe("function");
   });
 });

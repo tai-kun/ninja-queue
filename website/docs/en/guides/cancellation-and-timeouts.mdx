@@ -134,11 +134,11 @@ try {
 }
 ```
 
-The timeout countdown starts when the task enters the `"running"` state—not while it waits in the queue. When a timeout fires, the task is aborted with `new TaskTimeoutError(timeoutMs)` and `context.signal` is aborted.
+The timeout countdown starts when the task enters the `"running"` state—not while it waits in the queue. When a timeout fires, the task is aborted with `new TaskTimeoutError({ timeoutMs })` and `context.signal` is aborted.
 
 ### Zero Timeouts and Long Delays [#timeout-edge-cases]
 
-- **`timeoutMs: 0`**: Immediately after `"task:start"` is emitted and the snapshot is published, the task is aborted with `new TaskTimeoutError(0)` before `fn` is invoked (so `fn` never runs). If a `"task:start"` listener already aborted the task for another reason, that earlier reason wins.
+- **`timeoutMs: 0`**: Immediately after `"task:start"` is emitted and the snapshot is published, the task is aborted with `new TaskTimeoutError({ timeoutMs: 0 })` before `fn` is invoked (so `fn` never runs). If a `"task:start"` listener already aborted the task for another reason, that earlier reason wins.
 - **Delays exceeding `2^31 - 1` ms**: JavaScript's `setTimeout` overflows and fires immediately for delays above `2,147,483,647` ms (~24.8 days). `ninja-queue` chunks remaining time into intervals of at most `2,147,483,647` ms so multi-week timeouts fire accurately.
 
 ## Retaining Concurrency Slots on Abort [#slot-retention]
