@@ -4,9 +4,9 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { readJsonFile } from "./lib/file-io.mjs";
-import { TEMPLATE_WEBSITE_DIR } from "./lib/template-constants.mjs";
 import { sameStringSet, parsePnpmWorkspacePackages } from "./lib/workspace-checks.mjs";
 import {
+  WEBSITE_DIR,
   readWorkspaceEntries,
   listDependencyEntries,
   normalizeWorkspaceDir,
@@ -125,7 +125,7 @@ function assertUniqueEntries(entries, dirs) {
     throw new Error("workspaces のパッケージ名が重複しています。");
   }
 
-  if (!dirs.includes(TEMPLATE_WEBSITE_DIR)) {
+  if (!dirs.includes(WEBSITE_DIR)) {
     throw new Error("workspaces に website が含まれていません。");
   }
 }

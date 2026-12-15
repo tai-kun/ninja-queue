@@ -16,7 +16,6 @@ const NO_CHECK_PATHS = [
   "**/dist/**",
   "**/*.md",
   "**/*.mdx",
-  "scripts/templates/**",
   "skills/**",
   "website/.blume/**",
 ];

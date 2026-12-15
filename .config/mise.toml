@@ -11,14 +11,6 @@ pnpm = "12"
 shellcheck = "0"
 zizmor = "1"
 
-[tasks.init]
-description = "テンプレートを初期化します。"
-run = "node scripts/init/run.mjs"
-
-[tasks.create]
-description = "scripts/templates からパッケージを追加します。"
-run = "node scripts/create/run.mjs"
-
 [tasks.build]
 description = "全パッケージをビルドします。"
 run = "pnpm --filter './packages/**' run build"
@@ -36,16 +28,11 @@ description = "ドキュメントの開発サーバーを起動します。"
 run = "mise dev"
 dir = "website"
 
-[tasks."test:scripts"]
-description = "スクリプトのテストを実行します。"
-run = "node --test scripts/tests/*.test.mjs"
-
 [tasks."test:check"]
-description = "ルートのフォーマット・lint・型チェック・スクリプトテスト・ワークフロー検証・シークレット検査・ライセンス監査・workspace 定義を検証します。"
+description = "ルートのフォーマット・lint・型チェック・ワークフロー検証・シークレット検査・ライセンス監査・workspace 定義を検証します。"
 run = [
   "pnpm exec vp check",
   "pnpm exec tsc -b",
-  { task = "test:scripts" },
   "actionlint",
   "zizmor --offline --min-severity medium .github/",
   "gitleaks git --redact --no-banner",

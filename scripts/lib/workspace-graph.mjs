@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
+const WEBSITE_DIR = "website";
+
 const DEPENDENCY_KEYS = Object.freeze([
   "dependencies",
   "devDependencies",
@@ -255,6 +257,7 @@ function collectTransitiveDependencies(entries, targetDir) {
 
 export {
   readJson,
+  WEBSITE_DIR,
   DEPENDENCY_KEYS,
   readWorkspaceEntries,
   listDependencyEntries,

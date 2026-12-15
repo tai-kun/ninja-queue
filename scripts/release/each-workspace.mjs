@@ -8,8 +8,7 @@ import { needsPlaywright, installPlaywright } from "../ci/install-playwright.mjs
 import { endGroup, startGroup, issueNotice } from "../lib/github-actions.mjs";
 import { isMainModule } from "../lib/main-module.mjs";
 import { isPrivatePackage } from "../lib/package-data.mjs";
-import { TEMPLATE_WEBSITE_DIR } from "../lib/template-constants.mjs";
-import { readWorkspaceEntries } from "../lib/workspace-graph.mjs";
+import { WEBSITE_DIR, readWorkspaceEntries } from "../lib/workspace-graph.mjs";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 
@@ -97,7 +96,7 @@ function withGroup(title, run) {
 
 function runBuild(entries) {
   for (const entry of entries) {
-    if (entry.missing || entry.name === TEMPLATE_WEBSITE_DIR) {
+    if (entry.missing || entry.name === WEBSITE_DIR) {
       continue;
     }
 

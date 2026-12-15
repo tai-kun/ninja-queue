@@ -518,7 +518,7 @@ async function fetchJson(url) {
 function collectPackageJsonPaths(root) {
   const paths = [];
 
-  for (const base of ["packages", join("scripts", "templates")]) {
+  for (const base of ["packages"]) {
     const dir = join(root, base);
 
     if (!existsSync(dir)) {
