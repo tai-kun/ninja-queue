@@ -64,6 +64,11 @@ jobs:
       - name: "ビルド"
         run: node scripts/release/each-workspace.mjs build
 
+      - name: "パッケージ検証"
+        env:
+          RUNNER_TEMP: ${{ runner.temp }}
+        run: node scripts/ci/verify-packages.mjs
+
       - name: "静的検証"
         run: node scripts/release/each-workspace.mjs check
 
