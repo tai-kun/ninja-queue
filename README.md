@@ -20,7 +20,7 @@ pnpm exec skills experimental_install
 pnpm exec playwright install --with-deps
 ```
 
-Node.js は `22.23.5` 以上の 22 系、`24.22.3` 以上の 24 系、`26.13.1` 以上の 26 系、または 27 系以上が必要です（24 系を推奨）。
+Node.js は 22.24.0 以上の 22 系、24.24.0 以上の 24 系、26.15.0 以上の 26 系、または 27 系以上が必要です（24 系を推奨）。
 
 ## 開発
 
