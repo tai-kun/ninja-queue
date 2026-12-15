@@ -1,6 +1,54 @@
 ---
 title: ガイド
-description: ""
+description: ninja-queue の設計概要、タスクのライフサイクル、不変スナップショットモデル、および機能別の詳細ガイド一覧です。
 ---
 
-このページはテンプレートの初期出力です。
+このセクションでは、`ninja-queue` の各機能の挙動と設計上の規約を詳しく解説します。
+
+## 設計概要 [#architecture-overview]
+
+`ninja-queue` は、タスクの実行状態を決定論的に追跡し、外部要因による競合やスロットリークを防ぐ設計になっています。
+
+### タスクのライフサイクル [#task-lifecycle]
+
+キューに追加されたタスクは、次のいずれかの状態遷移をたどります。
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued: add()
+  queued --> running: スロット割り当て
+  queued --> aborted: cancel() / abort() / clearQueue() / replace / signal
+  running --> fulfilled: タスク関数が正常完了
+  running --> rejected: タスク関数が例外送出または拒否
+  running --> aborted: cancel() / abort() / タイムアウト / replace / signal
+  fulfilled --> [*]
+  rejected --> [*]
+  aborted --> [*]
+```
+
+終端状態（`"fulfilled"`、`"rejected"`、`"aborted"`）に一度到達したタスクは、後から別の終端状態へ遷移しません。なお、`close()` によりキューが閉鎖中（`QueueClosedError`）の場合、`add()` の時点で渡された外部 `signal` がすでに中断されている場合、または `conflictPolicy: "ignore"` によって拒否された場合は、キューに登録されないまま拒否済みの `TaskPromise` が返されます。
+
+### 不変スナップショットとスロット管理 [#snapshots-and-slots]
+
+- **不変オブジェクト**: `getSnapshot()` が返す `QueueSnapshot`、`tasks` 配列、および各 `TaskSnapshot` と `TaskContext` はすべて `Object.freeze()` で凍結されています。状態が変化しない限り `getSnapshot()` は同一の参照を返します。
+- **厳密な並列枠管理**: 実行中（`"running"`）タスクがキャンセルやタイムアウトで中断されたとき、タスク関数がすでに開始されていれば、裏側の非同期処理が実際に完了するまで並列スロット（`runningCount`）を解放しません。これにより、中断直後の空き枠に後続タスクが割り込んで実質並列数を超える事態を防ぎます。
+
+## ガイド一覧 [#guide-list]
+
+<CardGroup cols={2}>
+  <Card title="スケジューリング" href="/guides/scheduling" icon="gauge">
+    `concurrency`、`setConcurrency()`、`priority` と FIFO 順、`autoStart` / `pause()` / `resume()`、`close()` / `reopen()` との直交性を解説します。
+  </Card>
+  <Card title="キャンセルとタイムアウト" href="/guides/cancellation-and-timeouts" icon="timer-off">
+    個別キャンセル、外部 `AbortSignal` の隔離、一括中断、`timeoutMs`、中断時のスロット保持を解説します。
+  </Card>
+  <Card title="競合ポリシー" href="/guides/conflict-policies" icon="git-merge">
+    名前付きタスクに対する `"allow"` / `"replace"` / `"ignore"` の動作と `TaskIgnoredError` を解説します。
+  </Card>
+  <Card title="待機・イベント・状態購読" href="/guides/waiting-and-events" icon="bell">
+    `wait()` / `waitAll()` の挙動、`close()` / `reopen()` によるグレースフルシャットダウン、`on()` イベント、`subscribe()` と `maxHistory` の順序仕様を解説します。
+  </Card>
+  <Card title="エラーと API リファレンス" href="/guides/errors-and-api" icon="code">
+    5 種類のエラークラス、バリデーション例外、全オプション型とメソッドの仕様を一覧できます。
+  </Card>
+</CardGroup>

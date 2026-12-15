@@ -10,9 +10,11 @@ export default defineConfig({
   integrations: [typeTableDetailsIds(), routeByBrowserLanguage()],
 
   title: PROJECT_NAME,
-  description: `Documentation for ${PROJECT_NAME}`,
+  description:
+    "並列数制御・優先度・キャンセル・タイムアウト・競合ポリシーを備えた、Node.js とブラウザー向けのアイソモーフィック TypeScript タスクキューライブラリ。",
 
   github: {
+    dir: "website",
     repo: GITHUB_REPO,
     owner: GITHUB_OWNER,
   },
@@ -46,7 +48,6 @@ export default defineConfig({
     defaultLocale: "ja",
   },
   navigation: {
-    repo: `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}`,
     tabs: [
       {
         path: "/",

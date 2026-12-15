@@ -1,0 +1,162 @@
+---
+title: クイックスタート
+description: NinjaQueue の初期化、add() によるタスク登録、TaskPromise での結果取得とキャンセル、waitAll()、getSnapshot() の基本的な使い方を解説します。
+---
+
+このページでは、`ninja-queue` の基本的なライフサイクルを順を追って確認します。
+
+## 基本的な使い方 [#basic-usage]
+
+`new NinjaQueue(options)` でキューのインスタンスを作成し、`add(fn, options)` で非同期タスクを登録します。タスク関数には `TaskContext`（`id`、`name`、`signal`）が渡されます。
+
+```ts basic.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 2 });
+
+const result = await queue.add(async (context) => {
+  console.log(`開始: ${context.id}`);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  return "done";
+});
+
+console.log(result); // "done"
+```
+
+`concurrency` のデフォルトは `Infinity`（無制限）、`autoStart` のデフォルトは `true` です。タスクを追加した時点で並列枠が空いていれば、即座に実行が始まります。
+
+## TaskPromise とキャンセル [#task-promise]
+
+`queue.add()` は `TaskPromise<T>` を返します。`TaskPromise<T>` は `ninja-promise` の `NinjaPromise<T>` に `cancel(reason?)` メソッドを加えた型であり、通常の `await` や `.then()` に加えて以下の操作を行えます。
+
+- `task.cancel(reason?)`: そのタスクが待機中（`"queued"`）または実行中（`"running"`）であれば中断し、`reason`（省略時は `TaskAbortedError`）で拒否します。
+- `task.status`: `"pending"`、`"fulfilled"`、`"rejected"` の現在の状態を同期的に参照できます。
+- `task.toPromise()`: ネイティブの `Promise<T>` に変換します。
+
+```ts cancel.ts lineNumbers
+import { NinjaQueue, TaskAbortedError } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1 });
+
+const task = queue.add(async ({ signal }) => {
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, 1000);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      },
+      { once: true },
+    );
+  });
+  return "completed";
+});
+
+task.cancel();
+
+try {
+  await task;
+} catch (error) {
+  if (error instanceof TaskAbortedError) {
+    console.log("タスクがキャンセルされました");
+  }
+}
+```
+
+:::tip
+`TaskPromise<T>` は `PromiseLike<T>` 互換の `NinjaPromise<T>` をベースにしているため、`.catch()` や `.finally()` を直接呼び出すのではなく、`try { await task } catch ...`、`task.then(undefined, onRejected)`、または `task.toPromise().catch(...)` を使用してください。
+:::
+
+## 完了待機とスナップショット [#waiting-and-snapshots]
+
+登録済みの全タスクが完了するまで待つには `waitAll()` を使用します。また、現在のキューの状態を同期的に確認するには `getSnapshot()` を呼び出します。
+
+```ts snapshot.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  concurrency: 1,
+  maxHistory: 10,
+});
+
+const p1 = queue.add(async () => "A", { name: "job-a" });
+const p2 = queue.add(async () => "B", { name: "job-b" });
+
+console.log(queue.getSnapshot());
+// {
+//   concurrency: 1,
+//   isPaused: false,
+//   isClosed: false,
+//   runningCount: 1,
+//   queuedCount: 1,
+//   isIdle: false,
+//   tasks: [ ... ]
+// }
+
+const summary = await queue.waitAll();
+console.log(summary); // { total: 2, fulfilled: 2, rejected: 0, aborted: 0 }
+console.log(await p1, await p2); // "A" "B"
+console.log(queue.getSnapshot().isIdle); // true
+```
+
+`maxHistory` のデフォルトは `0` です。完了したタスクのスナップショットを `getSnapshot().tasks` に残したい場合は、コンストラクターで `maxHistory` に `1` 以上の整数を指定してください。
+
+## 実践例 [#full-example]
+
+優先度指定、イベント購読、エラーハンドリング、`close()` による受付閉鎖、および `waitAll()` による一括待機を組み合わせた例です。
+
+```ts full-example.ts lineNumbers
+import { NinjaQueue, TaskTimeoutError } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  concurrency: 2,
+  maxHistory: 20,
+});
+
+const unsubscribe = queue.on("task:settled", (task) => {
+  console.log(`[${task.name ?? task.id}] status=${task.status}`);
+});
+
+const lowPriority = queue.add(
+  async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return "low";
+  },
+  { name: "low", priority: 1 },
+);
+
+const highPriority = queue.add(
+  async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return "high";
+  },
+  { name: "high", priority: 10 },
+);
+
+const timedOut = queue.add(
+  async ({ signal }) => {
+    await new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  },
+  { name: "slow", timeoutMs: 20 },
+);
+
+queue.close();
+
+const summary = await queue.waitAll();
+console.log(summary); // { total: 3, fulfilled: 2, rejected: 0, aborted: 1 }
+
+console.log(await highPriority, await lowPriority); // "high" "low"
+
+try {
+  await timedOut;
+} catch (error) {
+  if (error instanceof TaskTimeoutError) {
+    console.log(`タイムアウト時間: ${error.timeoutMs}ms`);
+  }
+}
+
+unsubscribe();
+```

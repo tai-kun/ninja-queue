@@ -1,0 +1,349 @@
+---
+title: エラーと API リファレンス
+description: 公開エラークラス 5 種、RangeError / TypeError による引数検証、各種型定義、および NinjaQueue 全メソッドのリファレンスです。
+---
+
+`ninja-queue` が公開しているエラークラス、オプション検証例外、型定義、および `NinjaQueue` の全メソッドをまとめています。
+
+## エラークラス [#error-classes]
+
+`ninja-queue` は `Error` を継承した `NinjaQueueError` と、用途別の 4 つのサブクラスを公開しています。
+
+```mermaid
+classDiagram
+  Error <|-- NinjaQueueError
+  NinjaQueueError <|-- TaskAbortedError
+  NinjaQueueError <|-- TaskTimeoutError
+  NinjaQueueError <|-- TaskIgnoredError
+  NinjaQueueError <|-- QueueClosedError
+```
+
+| クラス名 | `name` プロパティー | 追加プロパティー | コンストラクター・発生契機 |
+| --- | --- | --- | --- |
+| `NinjaQueueError` | `"NinjaQueueError"` | — | `(message: string, options?: ErrorOptions)`。すべてのキュー固有エラーの基底クラスです。 |
+| `TaskAbortedError` | `"TaskAbortedError"` | — | `(message = "Task was aborted", options?: ErrorOptions)`。`cancel()`、`abort()`、`abortAll()`、`clearQueue()`、`conflictPolicy: "replace"` で `reason` を省略したときの既定の拒否理由です。 |
+| `TaskTimeoutError` | `"TaskTimeoutError"` | `readonly timeoutMs: number` | `(timeoutMs: number, options?: ErrorOptions)`。メッセージは `` `Task timed out after ${timeoutMs}ms` `` になり、`timeoutMs` / `defaultTimeoutMs` によるタイムアウト発生時の拒否理由になります。 |
+| `TaskIgnoredError` | `"TaskIgnoredError"` | `readonly taskName: string` | `(taskName: string, options?: ErrorOptions)`。メッセージは `` `Task "${taskName}" was ignored due to conflictPolicy: "ignore"` `` になり、`conflictPolicy: "ignore"` によってタスクがスキップされたときの拒否理由になります。 |
+| `QueueClosedError` | `"QueueClosedError"` | — | `(message = "Queue is closed", options?: ErrorOptions)`。`close()` により閉鎖中のキューへ `add()` でタスクを追加しようとしたときの拒否理由です。 |
+
+```ts errors.ts lineNumbers
+import {
+  NinjaQueueError,
+  QueueClosedError,
+  TaskAbortedError,
+  TaskIgnoredError,
+  TaskTimeoutError,
+} from "ninja-queue";
+
+function handleQueueError(error: unknown): void {
+  if (error instanceof TaskTimeoutError) {
+    console.error(`タイムアウト (${error.timeoutMs}ms)`);
+  } else if (error instanceof TaskIgnoredError) {
+    console.error(`競合により無視: ${error.taskName}`);
+  } else if (error instanceof QueueClosedError) {
+    console.error(`キューが閉鎖中: ${error.message}`);
+  } else if (error instanceof TaskAbortedError) {
+    console.error(`中断されました: ${error.message}`);
+  } else if (error instanceof NinjaQueueError) {
+    console.error(`キューエラー: ${error.message}`);
+  }
+}
+```
+
+## 引数・オプション検証と例外 [#validation-errors]
+
+`NinjaQueue` のコンストラクター、`setConcurrency()`、`add()`、`abort()`、および `wait()` に不正な引数やオプション値を渡した場合は、キュー状態を変更せず同期的に `RangeError` または `TypeError` を投げます。
+
+| オプション / 引数 | 検証条件 | 不正時に投げられる例外 |
+| --- | --- | --- |
+| `fn`（`add()`） | 関数（`typeof fn === "function"`） | `TypeError` |
+| `matcher`（`abort()` / `wait()`） | 文字列、`RegExp` インスタンス、または述語関数 | `TypeError` |
+| `concurrency` | `Infinity` または `1` 以上の整数 | `RangeError` |
+| `maxHistory` | `0` 以上の整数 | `RangeError` |
+| `priority`（`add()`） | `undefined` または有限数（`Number.isFinite(v)`） | `RangeError` |
+| `defaultTimeoutMs` / `timeoutMs` | `undefined` または `0` 以上の有限数（`Number.isFinite(v) && v >= 0`） | `RangeError` |
+| `defaultConflictPolicy` / `conflictPolicy` | `"allow"` \| `"replace"` \| `"ignore"` | `RangeError` |
+
+:::note
+`new NinjaQueue(null as never)` のようにオプションオブジェクト自体へ `null` を渡した場合は、JavaScript のオブジェクト分割代入の仕様によりランタイムの `TypeError` が投げられます。
+:::
+
+## オプションと型の詳細 [#options-and-types]
+
+### NinjaQueueOptions [#type-ninja-queue-options]
+
+`new NinjaQueue(options?)` に渡すキュー全体の設定です。
+
+<TypeTable
+  type={{
+    concurrency: {
+      type: "[#opt-concurrency]number",
+      default: "Infinity",
+      description: "同時に実行できるタスクの最大数です。Infinity または 1 以上の整数を指定します。",
+    },
+    autoStart: {
+      type: "[#opt-auto-start]boolean",
+      default: "true",
+      description: "false を指定すると一時停止状態で初期化され、resume() を呼ぶまでタスクを開始しません。",
+    },
+    maxHistory: {
+      type: "[#opt-max-history]number",
+      default: "0",
+      description: "QueueSnapshot.tasks に保持する完了済みタスクの最大件数です。0 以上の整数を指定します。",
+    },
+    defaultConflictPolicy: {
+      type: '[#opt-default-conflict-policy]"allow" | "replace" | "ignore"',
+      default: '"allow"',
+      description: "名前付きタスクに対する既定の競合ポリシーです。",
+    },
+    defaultTimeoutMs: {
+      type: "[#opt-default-timeout-ms]number",
+      description: "タスク実行開始後の既定のタイムアウト時間（ミリ秒）です。未指定時はタイムアウトしません。",
+    },
+  }}
+/>
+
+### AddTaskOptions [#type-add-task-options]
+
+`queue.add(fn, options?)` に渡すタスク単位の設定です。
+
+<TypeTable
+  type={{
+    name: {
+      type: "[#add-name]string",
+      description: "タスクに付ける任意の識別名です。競合ポリシーや名前による abort() / wait() で使用します。",
+    },
+    signal: {
+      type: "[#add-signal]AbortSignal",
+      description: "タスクに連動させる外部 AbortSignal です。すでに中断済みの場合は即座に拒否されます。",
+    },
+    priority: {
+      type: "[#add-priority]number",
+      default: "0",
+      description: "優先度です。有限数のみ有効で、数値が大きいほど先に実行され、同値の場合は FIFO 順になります（非有限数では RangeError が投げられます）。",
+    },
+    timeoutMs: {
+      type: "[#add-timeout-ms]number",
+      description: "このタスクのタイムアウト時間（ミリ秒）です。defaultTimeoutMs を上書きします。",
+    },
+    conflictPolicy: {
+      type: '[#add-conflict-policy]"allow" | "replace" | "ignore"',
+      description: "名前付きタスクの競合ポリシーです。name 未指定時は常に \"allow\" として扱われます。",
+    },
+  }}
+/>
+
+### WaitOptions と WaitSummary [#type-wait-options]
+
+`wait()` と `waitAll()` のオプション型および戻り値型です。
+
+<TypeTable
+  type={{
+    signal: {
+      type: "[#wait-signal]AbortSignal",
+      description: "待機そのものを中断するための AbortSignal です。",
+    },
+  }}
+/>
+
+`WaitSummary` は次の読み取り専用プロパティーを持ちます。
+
+<TypeTable
+  type={{
+    total: {
+      type: "[#summary-total]number",
+      required: true,
+      description: "追跡対象になった一意なタスクの総数です。",
+    },
+    fulfilled: {
+      type: "[#summary-fulfilled]number",
+      required: true,
+      description: "正常完了（fulfilled）したタスクの件数です。",
+    },
+    rejected: {
+      type: "[#summary-rejected]number",
+      required: true,
+      description: "エラー終了（rejected）したタスクの件数です。",
+    },
+    aborted: {
+      type: "[#summary-aborted]number",
+      required: true,
+      description: "中断（aborted）されたタスクの件数です。",
+    },
+  }}
+/>
+
+### TaskContext・TaskSnapshot・QueueSnapshot [#type-snapshots]
+
+タスク関数へ渡される `TaskContext`、タスク状態を表す `TaskSnapshot`、およびキュー全体の `QueueSnapshot` の構造です。
+
+<Tabs>
+  <Tab title="TaskContext">
+    <TypeTable
+      type={{
+        id: {
+          type: "[#ctx-id]string",
+          required: true,
+          description: '自動採番される一意なタスク ID です（例: "task-1"）。',
+        },
+        name: {
+          type: "[#ctx-name]string",
+          description: "add() で指定されたタスク名です。未指定時は定義されません。",
+        },
+        signal: {
+          type: "[#ctx-signal]AbortSignal",
+          required: true,
+          description: "キューがタスクごとに管理する中断シグナルです。",
+        },
+      }}
+    />
+  </Tab>
+  <Tab title="TaskSnapshot">
+    <TypeTable
+      type={{
+        id: {
+          type: "[#task-id]string",
+          required: true,
+          description: "一意なタスク ID です。",
+        },
+        name: {
+          type: "[#task-name]string",
+          description: "指定されたタスク名です。",
+        },
+        status: {
+          type: '[#task-status]"queued" | "running" | "fulfilled" | "rejected" | "aborted"',
+          required: true,
+          description: "タスクの現在の状態です。",
+        },
+        priority: {
+          type: "[#task-priority]number",
+          required: true,
+          description: "タスクの優先度です。",
+        },
+        createdAt: {
+          type: "[#task-created-at]number",
+          required: true,
+          description: "タスク登録時の Unix タイムスタンプ（ミリ秒）です。",
+        },
+        startedAt: {
+          type: "[#task-started-at]number",
+          description: "タスク実行開始時の Unix タイムスタンプ（ミリ秒）です。",
+        },
+        finishedAt: {
+          type: "[#task-finished-at]number",
+          description: "タスク決着時の Unix タイムスタンプ（ミリ秒）です。",
+        },
+      }}
+    />
+  </Tab>
+  <Tab title="QueueSnapshot">
+    <TypeTable
+      type={{
+        concurrency: {
+          type: "[#queue-concurrency]number",
+          required: true,
+          description: "現在設定されている同時実行数の上限です。",
+        },
+        isPaused: {
+          type: "[#queue-is-paused]boolean",
+          required: true,
+          description: "現在キューが一時停止中かどうかです。",
+        },
+        isClosed: {
+          type: "[#queue-is-closed]boolean",
+          required: true,
+          description: "close() により新規タスクの受付が閉鎖中かどうかです。",
+        },
+        runningCount: {
+          type: "[#queue-running-count]number",
+          required: true,
+          description: "現在スロットを保持している実行タスク数（中断後の後始末待ちを含む）です。",
+        },
+        queuedCount: {
+          type: "[#queue-queued-count]number",
+          required: true,
+          description: '現在 "queued" 状態で待機しているタスク数です。',
+        },
+        isIdle: {
+          type: "[#queue-is-idle]boolean",
+          required: true,
+          description: "アクティブなタスクも保持中スロットも 0 件かどうかです。",
+        },
+        tasks: {
+          type: "[#queue-tasks]readonly TaskSnapshot[]",
+          required: true,
+          description: "アクティブタスクと maxHistory 件以内の完了済み履歴を含む不変配列です（現行実装では登録順に並びますが厳密な公開契約ではありません）。",
+        },
+      }}
+    />
+  </Tab>
+</Tabs>
+
+### QueueEventMap [#type-queue-event-map]
+
+`queue.on(event, listener)` で購読できるイベント名とリスナーシグネチャの対応表です。
+
+<TypeTable
+  type={{
+    "task:queued": {
+      type: "[#event-task-queued](task: Readonly<TaskSnapshot>) => void",
+      required: true,
+      description: "タスクがキューへ追加されたときに発火します。",
+    },
+    "task:start": {
+      type: "[#event-task-start](task: Readonly<TaskSnapshot>) => void",
+      required: true,
+      description: "タスクの実行が開始されたときに発火します。",
+    },
+    "task:fulfilled": {
+      type: "[#event-task-fulfilled](task: Readonly<TaskSnapshot>, value: unknown) => void",
+      required: true,
+      description: "タスクが正常完了したときに発火します。",
+    },
+    "task:rejected": {
+      type: "[#event-task-rejected](task: Readonly<TaskSnapshot>, error: unknown) => void",
+      required: true,
+      description: "タスクがエラーで失敗したときに発火します。",
+    },
+    "task:aborted": {
+      type: "[#event-task-aborted](task: Readonly<TaskSnapshot>, reason: unknown) => void",
+      required: true,
+      description: "タスクが中断されたときに発火します。",
+    },
+    "task:settled": {
+      type: "[#event-task-settled](task: Readonly<TaskSnapshot>) => void",
+      required: true,
+      description: "タスクがいずれかの終端状態（fulfilled / rejected / aborted）に達したときに発火します。",
+    },
+    close: {
+      type: "[#event-close]() => void",
+      required: true,
+      description: "close() により新規タスク受付が閉鎖されたときに発火します。",
+    },
+    idle: {
+      type: "[#event-idle]() => void",
+      required: true,
+      description: "アクティブなタスクおよび占有中の並列枠がすべてなくなったときに発火します。",
+    },
+  }}
+/>
+
+## NinjaQueue メソッド一覧 [#methods]
+
+| メソッド | シグネチャ | 説明 |
+| --- | --- | --- |
+| `constructor` | `new NinjaQueue(options?: NinjaQueueOptions)` | キューを初期化します。 |
+| `add` | `add<T>(fn: TaskFunction<T>, options?: AddTaskOptions): TaskPromise<T>` | タスクをキューに追加し、キャンセル可能な `TaskPromise<T>` を返します（閉鎖中は `QueueClosedError` で拒否されます）。 |
+| `abort` | `abort(matcher: TaskMatcher, reason?: unknown): number` | マッチャーに一致するアクティブタスクを中断し、中断件数を返します。 |
+| `abortAll` | `abortAll(reason?: unknown): number` | すべてのアクティブタスクを中断し、中断件数を返します。 |
+| `clearQueue` | `clearQueue(reason?: unknown): number` | `"queued"` 状態の待機タスクだけを中断し、中断件数を返します。 |
+| `close` | `close(): void` | 新規タスクの受付を閉鎖し、`"close"` イベントを発火します（既存タスクは継続します）。 |
+| `reopen` | `reopen(): void` | 閉鎖中のキューを再び開き、新規タスクの受付を再開します（`isPaused` には影響しません）。 |
+| `pause` | `pause(): void` | キューを一時停止し、新規タスクの開始を抑止します。 |
+| `resume` | `resume(): void` | 一時停止を解除し、待機タスクの実行を再開します。 |
+| `setConcurrency` | `setConcurrency(concurrency: number): void` | 同時実行数の上限を動的に変更します。 |
+| `wait` | `wait(matcher: TaskMatcher, options?: WaitOptions): NinjaPromise<WaitSummary>` | 呼び出し時点でマッチャーに一致するアクティブタスクが決着するまで待機し（0 件なら即解決）、集計結果を返します。 |
+| `waitAll` | `waitAll(options?: WaitOptions): NinjaPromise<WaitSummary>` | 呼び出し時点でアクティブなすべてのタスクが決着するまで待機し（0 件なら即解決）、集計結果を返します。 |
+| `getSnapshot` | `getSnapshot(): QueueSnapshot` | 現在の不変スナップショットを返します。 |
+| `subscribe` | `subscribe(listener: (snapshot: QueueSnapshot) => void): () => void` | スナップショットの変化を購読し、解除関数を返します。 |
+| `on` | `on<K extends keyof QueueEventMap>(event: K, listener: QueueEventMap[K]): () => void` | キューイベントを購読し、解除関数を返します。 |

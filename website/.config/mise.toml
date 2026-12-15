@@ -5,7 +5,12 @@ env = { CI = 1 }
 
 [tasks."test:check"]
 description = "ドキュメントの静的検証を実行します。"
-run = "pnpm exec vp check"
+run = [
+  "pnpm exec vp check",
+  "pnpm exec tsc --noEmit",
+  "pnpm exec blume validate --strict",
+  "pnpm run build",
+]
 
 [tasks.check]
 description = "ドキュメントのフォーマット・lint を修復します。"

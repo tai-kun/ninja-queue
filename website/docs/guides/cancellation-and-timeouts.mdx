@@ -1,0 +1,183 @@
+---
+title: キャンセルとタイムアウト
+description: TaskPromise.cancel()、外部 AbortSignal の隔離、abort() / clearQueue()、timeoutMs、中断時の並列枠保持を解説します。
+---
+
+`ninja-queue` は、個別のタスクキャンセル、外部 `AbortSignal` の統合、マッチャーによる一括中断、およびタイムアウトをすべて一貫した中断モデルで扱います。
+
+## TaskPromise.cancel() によるキャンセル [#task-promise-cancel]
+
+`queue.add()` が返す `TaskPromise<T>` には `cancel(reason?)` メソッドが定義されています。
+
+```ts task-cancel.ts lineNumbers
+import { NinjaQueue, TaskAbortedError } from "ninja-queue";
+
+const queue = new NinjaQueue();
+
+const task = queue.add(async ({ signal }) => {
+  const response = await fetch("https://example.com/data", { signal });
+  return response.text();
+});
+
+// reason を省略すると TaskAbortedError が拒否理由になります
+task.cancel();
+
+// 任意の理由を渡すこともできます
+// task.cancel(new Error("User navigated away"));
+```
+
+- タスクが `"queued"` または `"running"` のときだけ中断が実行され、`TaskPromise` は指定した理由（省略時は `new TaskAbortedError()`）で拒否されます。
+- タスク関数に渡された `context.signal` も同時に中断されるため、内部で `fetch` やタイマー掃除などを中断できます。
+- すでに `"fulfilled"`、`"rejected"`、または `"aborted"` に遷移済みのタスクに対して `cancel()` を呼んでも何も起きません。
+
+## 外部 AbortSignal との連携 [#external-abort-signal]
+
+`add()` の `options.signal` に外部の `AbortSignal` を渡すと、そのシグナルの中断とタスクの中断を連動させられます。
+
+```ts external-signal.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue();
+const controller = new AbortController();
+
+const task = queue.add(
+  async ({ signal }) => {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 1000);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        },
+        { once: true },
+      );
+    });
+  },
+  { signal: controller.signal },
+);
+
+controller.abort(new Error("Request canceled"));
+```
+
+渡された `signal` が `add()` の呼び出し時点ですでに `aborted === true` の場合、タスクはキューに登録されず（`"task:queued"` イベントも発火しません）、即座に `signal.reason` で拒否された `TaskPromise` が返されます。
+
+### 複合シグナルと完了後の隔離 [#signal-isolation]
+
+`ninja-queue` は外部の `options.signal` をタスク関数へそのまま渡すのではなく、タスクごとに独立した内部 `AbortController` を生成し、その `context.signal` をタスク関数に渡します。
+
+- 外部 `signal`、タイムアウト、`task.cancel()`、`abort()`、`conflictPolicy: "replace"` のいずれが発生しても、すべて同じ `context.signal` が中断されます。
+- タスクが終端状態（`"fulfilled"`、`"rejected"`、`"aborted"`）になった時点で、外部 `signal` に登録していたリスナーは即座に解除されます。そのため、**タスク完了後に外部 `controller.abort()` を呼んでも、`context.signal` やキューの状態には一切影響しません**。
+
+## abort()・abortAll()・clearQueue() [#bulk-abort-and-clear]
+
+キュー全体や条件に一致する複数のタスクをまとめて中断したい場合は、次の 3 つのメソッドを使い分けます。
+
+| メソッド | 対象となる状態 | `reason` 省略時の拒否理由 | 戻り値 |
+| --- | --- | --- | --- |
+| `abort(matcher, reason?)` | `"queued"` および `"running"` | `new TaskAbortedError()` | 中断したタスク件数 |
+| `abortAll(reason?)` | `"queued"` および `"running"` の全タスク | `new TaskAbortedError()` | 中断したタスク件数 |
+| `clearQueue(reason?)` | `"queued"` のタスクのみ | `new TaskAbortedError()` | 中断したタスク件数 |
+
+`abort()` に渡す `TaskMatcher` は、以下の 3 種類のいずれかを指定できます。
+
+- `string`: タスク名（`snapshot.name`）の完全一致。
+- `RegExp`: タスク名に対する正規表現一致（名前未指定のタスクには一致しません）。呼び出し時に `RegExp` を複製し、各照合ごとに `lastIndex` を `0` へリセットして評価するため、`g` や `y` フラグ付きでも元の `RegExp` の `lastIndex` を汚染せず常に先頭から照合します。
+- `(task: Readonly<TaskSnapshot>) => boolean`: スナップショットを受け取る述語関数。
+
+文字列、`RegExp`、または関数以外の値を `matcher` に渡した場合は、同期的に `TypeError` が投げられます。
+
+```ts bulk-abort.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1 });
+
+queue.add(async () => new Promise(() => {}), { name: "sync:users" });
+queue.add(async () => "queued-1", { name: "sync:posts" });
+queue.add(async () => "queued-2", { name: "cleanup" });
+
+// 待機中のタスクだけを中断します（実行中の "sync:users" は継続します）
+const cleared = queue.clearQueue();
+console.log(cleared); // 2
+
+// 名前が "sync:" で始まるアクティブタスクを中断します
+const aborted = queue.abort(/^sync:/);
+console.log(aborted); // 1
+```
+
+`abort()`、`abortAll()`、`clearQueue()` はいずれも一括中断が完了するまでポンプ（待機タスクの開始処理）を一時停止するため、中断途中で待機タスクが意図せず起動することはありません。
+
+## タイムアウト [#timeouts]
+
+キュー全体の `defaultTimeoutMs`、またはタスク単位の `timeoutMs` をミリ秒で指定できます。タスク単位の `timeoutMs` が指定された場合は `defaultTimeoutMs` より優先されます。
+
+```ts timeout.ts lineNumbers
+import { NinjaQueue, TaskTimeoutError } from "ninja-queue";
+
+const queue = new NinjaQueue({ defaultTimeoutMs: 5000 });
+
+const fastTask = queue.add(
+  async ({ signal }) => {
+    await new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  },
+  { timeoutMs: 50 },
+);
+
+try {
+  await fastTask;
+} catch (error) {
+  if (error instanceof TaskTimeoutError) {
+    console.log(error.timeoutMs); // 50
+  }
+}
+```
+
+タイムアウトのタイマーはキューへの登録時ではなく、**タスクが `"running"` に遷移して実行が開始された時点**から計測されます。タイムアウトが発生すると `new TaskTimeoutError(timeoutMs)` を理由としてタスクが中断され、`context.signal` も中断されます。
+
+### timeoutMs: 0 と長時間タイムアウト [#timeout-edge-cases]
+
+- **`timeoutMs: 0` の場合**: `"task:start"` イベントの送出およびスナップショット配信の直後に、タスク関数 `fn` を呼び出す前に `new TaskTimeoutError(0)` で中断します（`fn` 自体は呼び出されません）。ただし、`"task:start"` リスナー内で別理由によりすでに中断されていた場合は、その先行した中断が優先されます。
+- **`2^31 - 1` ms を超える長時間タイムアウト**: JavaScript の `setTimeout` は `2,147,483,647` ms（約 24.8 日）を超える遅延を指定するとオーバーフローして即時発火してしまいます。`ninja-queue` は残り時間を `2,147,483,647` ms 以下の区間へ分割してタイマーを再スケジュールするため、25 日以上のタイムアウトを指定しても正しく待機します。
+
+## 中断時の並列枠保持 [#slot-retention]
+
+`ninja-queue` の重要な設計上の保証として、**すでにタスク関数 `fn` が開始されている実行中タスクを中断した場合、`fn` が返した非同期処理（Promise）が実際に決着するまで並列実行スロット（`runningCount`）が解放されない**点があります。
+
+```ts slot-retention.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1, maxHistory: 0 });
+let releaseCleanup!: () => void;
+
+const first = queue.add(async () => {
+  // signal を無視して後始末に時間がかかる処理の例
+  await new Promise<void>((resolve) => {
+    releaseCleanup = resolve;
+  });
+});
+
+const second = queue.add(async () => "second-done");
+
+// 1 件目を中断しても first の Promise 自体は即座に拒否されます
+first.cancel();
+
+// しかし裏側の非同期処理がまだ完了していないため、スロットは保持されたままです
+console.log(queue.getSnapshot().runningCount); // 1
+console.log(queue.getSnapshot().queuedCount); // 1
+console.log(queue.getSnapshot().isIdle); // false
+
+// 後始末が終わるとスロットが解放され、2 件目が開始されます
+releaseCleanup();
+console.log(await second); // "second-done"
+```
+
+:::note
+この挙動は `maxHistory: 0` の場合でも同じです。中断されたタスクは `getSnapshot().tasks` 配列からは取り除かれますが、内部の保持スロット数（`runningCount`）は減らず、`isIdle` も `false` のまま保たれます。
+:::
+
+一方で、以下のケースではタスク関数 `fn` が一度も呼ばれていないため、中断と同時にスロットを即座に消費しない（または即座に解放される）動作になります。
+
+1. `"queued"` 状態で中断された場合（`cancel()`、`clearQueue()`、`abort()`、外部 `signal`、`replace`）。
+2. `"running"` に遷移した直後であっても、`timeoutMs: 0` または `"task:start"` リスナー内での中断によって `fn` 呼び出し前に中断された場合。

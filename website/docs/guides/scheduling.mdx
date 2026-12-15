@@ -1,0 +1,95 @@
+---
+title: スケジューリング
+description: concurrency と setConcurrency() による並列数制御、priority と FIFO による実行順、autoStart / pause() / resume() による一時停止と再開を解説します。
+---
+
+`NinjaQueue` は、同時実行数・優先度・一時停止状態を組み合わせて待機中のタスクから次に実行するタスクを決定します。
+
+## 並列数制御 [#concurrency-control]
+
+コンストラクターの `concurrency` オプションで、同時に実行できるタスクの最大数を指定します。デフォルト値は `Infinity`（無制限）です。
+
+```ts concurrency.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 3 });
+```
+
+`concurrency` には `Infinity` または `1` 以上の整数を指定できます。`0`、負数、小数値、`NaN` などを渡すと、`RangeError` が投げられます。
+
+### 動的な並列数の変更 [#dynamic-concurrency]
+
+実行中に並列上限を変更したい場合は、`setConcurrency(concurrency)` を呼び出します。
+
+```ts dynamic-concurrency.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1 });
+
+// 上限を増やすと、一時停止中でない限り待機中のタスクが即座に開始されます
+queue.setConcurrency(4);
+
+// 上限を減らした場合、すでに実行中のタスクは中断されず、
+// 完了後に同時実行数が新しい上限を下回るまで新規開始が待機します
+queue.setConcurrency(2);
+```
+
+- 現在の `concurrency` と同じ値を渡した場合は何も起きません（スナップショットの再生成や `subscribe()` への通知も行われません）。
+- 不正な値を渡した場合は、コンストラクターと同様に `RangeError` が投げられます。
+
+## 優先度と FIFO [#priority-and-fifo]
+
+`add()` の `priority` オプションでタスクの優先度を指定できます。デフォルト値は `0` であり、**数値が大きいほど先に実行されます**。負の数や小数も指定できますが、有限数のみ有効であり、`NaN`、`Infinity`、`-Infinity` などの非有限数を渡すと `RangeError` が投げられます。
+
+同じ `priority` を持つ待機中タスクが複数ある場合は、キューに登録された順（FIFO）に実行されます。
+
+```ts priority.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  autoStart: false,
+  concurrency: 1,
+});
+
+const order: string[] = [];
+
+queue.add(async () => void order.push("normal-1"), { priority: 0 });
+queue.add(async () => void order.push("low"), { priority: -5 });
+queue.add(async () => void order.push("high"), { priority: 10 });
+queue.add(async () => void order.push("normal-2"), { priority: 0 });
+
+queue.resume();
+await queue.waitAll();
+
+console.log(order); // ["high", "normal-1", "normal-2", "low"]
+```
+
+## 一時停止と再開 [#pause-and-resume]
+
+`autoStart: false` を指定してキューを作成するか、実行中に `pause()` を呼び出すと、キューを一時停止状態（`isPaused: true`）にできます。
+
+```ts pause-resume.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  autoStart: false,
+  concurrency: 2,
+});
+
+const task = queue.add(async () => "ready");
+console.log(queue.getSnapshot().isPaused); // true
+console.log(queue.getSnapshot().queuedCount); // 1
+
+queue.resume();
+console.log(await task); // "ready"
+```
+
+一時停止と再開には次の性質があります。
+
+- **`pause()`**: すでに `"running"` 状態のタスクは停止せず最後まで実行されますが、新規に追加されたタスクや待機中（`"queued"`）のタスクの開始は抑止されます。すでに一時停止中の場合は何も起きません。
+- **`resume()`**: 一時停止を解除し、空きスロットがあれば即座に待機タスクの実行を開始します。一時停止中でない場合は何も起きません。
+- **`isPaused` と `isIdle` の違い**: `isPaused` は新規開始を抑止しているかどうかを表すフラグであり、`isIdle` はアクティブなタスクや保持中のスロットが 0 件かどうかを表します。したがって、待機中または実行中のタスクが残っている間は `isPaused: true` でも `isIdle` は `false` になります。
+
+:::note
+`pause()` / `resume()` はキューの**消費側**（待機中タスクの実行開始）を制御するものであり、新規タスクの受付を閉鎖・再開する**生産側**の制御（`close()` / `reopen()`）とは直交しています。一時停止中でも `close()` しない限り `add()` によるタスク登録は可能であり、逆に `close()` 中でも `isPaused` は変更されず、`pause()` や `resume()` で実行開始を独立して制御できます。詳しくは[グレースフルシャットダウン](/guides/waiting-and-events#graceful-shutdown)を参照してください。
+:::

@@ -1,0 +1,164 @@
+---
+title: 待機・イベント・状態購読
+description: wait() / waitAll() による完了待機、close() / reopen() を使ったグレースフルシャットダウン、QueueEventMap と on()、subscribe() と maxHistory を解説します。
+---
+
+`ninja-queue` は、アクティブなタスク群の完了を非同期で待つ `wait()` / `waitAll()`、受付閉鎖と再開を行う `close()` / `reopen()`、個別イベントを購読する `on()`、そして不変スナップショットを監視する `getSnapshot()` / `subscribe()` を提供します。
+
+## wait() と waitAll() [#wait-and-wait-all]
+
+`wait(matcher, options?)` は、**呼び出し時点でマッチャーに一致するアクティブなタスク（`"queued"` または `"running"`）のみ**を追跡し、それらがすべて終端状態（`"fulfilled"`、`"rejected"`、`"aborted"`）になるまで待機して `WaitSummary` を返します。`waitAll(options?)` は全アクティブタスクに一致するショートカットです。
+
+- **一致が 0 件のとき**: 呼び出し時点で一致するアクティブタスクが 0 件であれば、即座に `{ total: 0, fulfilled: 0, rejected: 0, aborted: 0 }` で解決します。
+- **待機中の新規タスク**: `wait()` または `waitAll()` の呼び出し後に新しく追加されたタスクは追跡対象に含まれません。
+- **マッチャーの型**: `matcher` には `abort()` と同様に文字列、`RegExp`、または述語関数を指定でき、それ以外の値を渡すと同期的に `TypeError` が投げられます。
+
+```ts wait.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 2 });
+
+queue.add(async () => "ok", { name: "job:1" });
+queue.add(
+  async () => {
+    throw new Error("boom");
+  },
+  { name: "job:2" },
+);
+
+// 呼び出し時点で名前が "job:" で始まるアクティブタスクの完了を待ちます
+const summary = await queue.wait(/^job:/);
+console.log(summary);
+// { total: 2, fulfilled: 1, rejected: 1, aborted: 0 }
+```
+
+`WaitOptions` では `signal?: AbortSignal` を指定できます。すでに中断済みの `signal` を渡した場合は即座に `signal.reason` で拒否され、待機中に `signal` が中断された場合も待機 Promise が `signal.reason` で拒否されます（タスク自体は中断されません）。
+
+### 述語関数の例外ポリシー [#matcher-exceptions]
+
+`wait()` に述語関数 `(task: Readonly<TaskSnapshot>) => boolean` を渡した場合、判定は呼び出し時の初期スキャンでのみ同期的に実行されます。述語関数が例外を投げた場合は、内部の待機状態とシグナルリスナーをクリーンアップしたうえで、**その例外が常に同期的に伝播します**。
+
+## グレースフルシャットダウン [#graceful-shutdown]
+
+キューへの新規登録を停止し、すでに登録済みのタスクをすべて完了させてから終了するには、`close()` と `waitAll()` を組み合わせて使用します。
+
+```ts graceful-shutdown.ts lineNumbers
+import { NinjaQueue, QueueClosedError } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 2 });
+
+queue.add(async () => "job-1");
+queue.add(async () => "job-2");
+
+// 1. 新規タスクの受付を閉鎖します（既存のタスクは中断されず継続します）
+queue.close();
+
+// 2. 呼び出し時点でアクティブな全タスクの完了を待機します
+const summary = await queue.waitAll();
+console.log(summary); // { total: 2, fulfilled: 2, rejected: 0, aborted: 0 }
+
+// 閉鎖中に add() を呼ぶと QueueClosedError で拒否されます
+try {
+  await queue.add(async () => "job-3");
+} catch (error) {
+  if (error instanceof QueueClosedError) {
+    console.log(error.message); // "Queue is closed"
+  }
+}
+
+// 3. 同じキューインスタンスを再利用したい場合は reopen() で受付を再開します
+queue.reopen();
+console.log(await queue.add(async () => "job-4")); // "job-4"
+```
+
+グレースフルシャットダウンと受付管理には、次の仕様があります。
+
+- **`close()` の挙動**: `QueueSnapshot.isClosed` を `true` にして `"close"` イベントを発火し、スナップショットを更新します。すでに閉鎖中の場合は何も起きません（`"close"` イベントや `subscribe()` 通知も発火しません）。登録済みの `"queued"` / `"running"` タスクは中断されず、そのまま完了まで実行されます。
+- **閉鎖中の `add()`**: `close()` 後に `add()` を呼び出すと、キューへタスクを登録せず（`"task:queued"` も発火せず）即座に `QueueClosedError` で拒否される `TaskPromise` を返します。ただし、`fn` や `priority` などの引数・オプション検証エラー（`TypeError` / `RangeError`）は閉鎖チェックより先に同期的に送出されます。
+- **`close()` と `waitAll()` を組み合わせる理由**: `waitAll()` は呼び出し時点でアクティブなタスクのみを追跡するため、先に `queue.close()` を呼んで新規流入を止めてから `await queue.waitAll()` することで、取りこぼしなくキューを空にできます。
+- **`reopen()` による再利用**: `reopen()` を呼ぶと `isClosed` が `false` に戻り、再び `add()` でタスクを追加できるようになります。すでに受付可能な状態のときに呼んでも何も起きません。
+- **`pause()` / `resume()` との直交性**: `close()` / `reopen()` はタスクの受け入れを制御する**生産側**の操作であり、待機タスクの実行開始を制御する**消費側**の操作（`pause()` / `resume()`）とは完全に独立しています。`close()` や `reopen()` は `isPaused` 状態を変更しないため、一時停止中のキューを `close()` した場合は、`resume()` で実行を再開するか `abortAll()` / `clearQueue()` で中断しない限り、待機タスクは完了しません。
+
+## イベント一覧と on() [#events-and-on]
+
+`queue.on(event, listener)` でキューの各ライフサイクルイベントを購読できます。戻り値は購読解除関数です。
+
+| イベント名 | リスナー引数 | 発火タイミング |
+| --- | --- | --- |
+| `"task:queued"` | `(task: Readonly<TaskSnapshot>)` | タスクがキューに登録されたとき。 |
+| `"task:start"` | `(task: Readonly<TaskSnapshot>)` | タスクが `"running"` に遷移して実行が開始したとき。 |
+| `"task:fulfilled"` | `(task: Readonly<TaskSnapshot>, value: unknown)` | タスク関数が正常に値を返して解決したとき。 |
+| `"task:rejected"` | `(task: Readonly<TaskSnapshot>, error: unknown)` | タスク関数が例外送出または拒否されたとき。 |
+| `"task:aborted"` | `(task: Readonly<TaskSnapshot>, reason: unknown)` | タスクがキャンセル・タイムアウト・置換・シグナルで中断されたとき。 |
+| `"task:settled"` | `(task: Readonly<TaskSnapshot>)` | `"task:fulfilled"`・`"task:rejected"`・`"task:aborted"` の直後に必ず発火します。 |
+| `"close"` | `()` | `close()` により新規タスクの受付が閉鎖されたとき。 |
+| `"idle"` | `()` | アクティブタスクおよび保持スロットがすべてなくなり、`isIdle` が `true` に遷移したとき。 |
+
+```ts events.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue();
+
+const offStart = queue.on("task:start", (task) => {
+  console.log(`実行開始: ${task.id}`);
+});
+
+const offClose = queue.on("close", () => {
+  console.log("新規タスクの受付を閉鎖しました");
+});
+
+const offIdle = queue.on("idle", () => {
+  console.log("キューが空になりました");
+});
+
+await queue.add(async () => "done");
+queue.close();
+
+offStart();
+offClose();
+offIdle();
+```
+
+`on()` には次の特徴があります。
+
+- **重複排除**: 内部で `Set` を使用しているため、同じイベントに同一の関数参照を複数回登録しても 1 回しか登録されません。解除関数を 1 回呼ぶと登録が解除されます。
+- **例外分離**: リスナー内で例外が投げられても他のリスナーやキューの処理は止まらず継続します。
+- **反復の安全性**: イベント発火時点でリスナー集合のスナップショットをコピーして実行するため、リスナー内で新しく別のリスナーを登録しても、その回には呼ばれません。
+
+## getSnapshot() と subscribe() [#snapshots-and-subscribe]
+
+`getSnapshot()` は現在のキュー状態を表す凍結済みの `QueueSnapshot` を返します。状態が変化しない限りキャッシュされた同一オブジェクト参照を返すため、UI フレームワーク（React の `useSyncExternalStore` など）との統合にもそのまま使えます。
+
+```ts subscribe.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1, maxHistory: 5 });
+
+const unsubscribe = queue.subscribe((snapshot) => {
+  console.log({
+    running: snapshot.runningCount,
+    queued: snapshot.queuedCount,
+    isClosed: snapshot.isClosed,
+    isIdle: snapshot.isIdle,
+    totalTasks: snapshot.tasks.length,
+  });
+});
+
+await queue.add(async () => "done");
+unsubscribe();
+```
+
+### maxHistory の保持と表示順 [#max-history-order]
+
+`maxHistory` に `1` 以上の整数を設定した場合、完了したタスクのスナップショットが履歴として保持されますが、**保持上限の管理順と配列の並び順が異なります**。
+
+- **保持上限の管理（追い出し順）**: 履歴にはタスクが**完了（settled / aborted）した順**に追加され、`maxHistory` を超えると最も古く完了したエントリーから削除されます。
+- **`getSnapshot().tasks` の現在の並び順**: 現行実装では、アクティブタスクと保持済み履歴を結合したうえで登録順（連番 ID の昇順）に並べて返します。
+
+ただし、この並び順は現在の挙動であり厳密な公開契約ではありません。タスクの表示順序をアプリケーション仕様として保証したい場合は、呼び出し側で `createdAt` や独自の順序キーを用いて明示的にソートしてください。
+
+### 重複排除とリスナー再入の注意 [#deduplication-and-reentrancy]
+
+- **重複排除**: `subscribe()` も `on()` と同様に `Set` でリスナーを管理するため、同じ関数参照を重複登録しても 1 回しか呼び出されません。
+- **状態未変化時のスキップ**: 実際に新しいスナップショットが生成されたときだけ通知されます。
+- **リスナー再入への注意**: `subscribe()` の通知中にリスナーが `add()` や `pause()` などを呼んでキューの状態をさらに変化させた場合、現在の通知パスを打ち切って最新のスナップショットで通知をやり直します。無限ループを防ぐため、この再入による再通知は最大 100 パスまで実行され、100 パスを超えても変化が続く場合は最終状態のスナップショットを全リスナーへ 1 回通知して打ち切ります。

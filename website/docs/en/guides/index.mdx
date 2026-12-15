@@ -1,6 +1,54 @@
 ---
 title: Guides
-description: ""
+description: Architecture overview of ninja-queue, task lifecycle states, immutable snapshots, and detailed feature guides.
 ---
 
-This page is the template's initial output.
+This section covers the architecture and behavioral guarantees of `ninja-queue` in detail.
+
+## Architecture Overview [#architecture-overview]
+
+`ninja-queue` is designed to track task state deterministically and prevent concurrency leaks or external signal interference.
+
+### Task Lifecycle [#task-lifecycle]
+
+Every task admitted into the queue follows this state machine:
+
+```mermaid
+stateDiagram-v2
+  [*] --> queued: add()
+  queued --> running: Slot assigned
+  queued --> aborted: cancel() / abort() / clearQueue() / replace / signal
+  running --> fulfilled: Task function resolves
+  running --> rejected: Task function throws or rejects
+  running --> aborted: cancel() / abort() / timeout / replace / signal
+  fulfilled --> [*]
+  rejected --> [*]
+  aborted --> [*]
+```
+
+Once a task reaches a terminal status (`"fulfilled"`, `"rejected"`, or `"aborted"`), it never transitions to another state. Tasks rejected upfront because the queue is closed via `close()` (`QueueClosedError`), an external `signal` is already aborted, or `conflictPolicy: "ignore"` applies never enter `"queued"` and return an immediately rejected `TaskPromise`.
+
+### Immutable Snapshots and Slot Management [#snapshots-and-slots]
+
+- **Immutable objects**: `QueueSnapshot`, its `tasks` array, each `TaskSnapshot`, and every `TaskContext` are frozen with `Object.freeze()`. `getSnapshot()` returns the exact same object reference as long as the state has not changed.
+- **Strict slot retention**: When an already-invoked `"running"` task is aborted (by `cancel()`, `abort()`, `timeoutMs`, etc.), its concurrency slot (`runningCount`) remains held until the underlying async function actually settles. This prevents background cleanup from exceeding your `concurrency` cap.
+
+## Guides [#guide-list]
+
+<CardGroup cols={2}>
+  <Card title="Scheduling" href="/guides/scheduling" icon="gauge">
+    Learn about `concurrency`, `setConcurrency()`, `priority` and FIFO ordering, `autoStart` / `pause()` / `resume()`, and orthogonality with `close()` / `reopen()`.
+  </Card>
+  <Card title="Cancellation and Timeouts" href="/guides/cancellation-and-timeouts" icon="timer-off">
+    Understand `TaskPromise.cancel()`, external `AbortSignal` isolation, bulk aborts, `timeoutMs`, and slot retention.
+  </Card>
+  <Card title="Conflict Policies" href="/guides/conflict-policies" icon="git-merge">
+    Configure `"allow"`, `"replace"`, and `"ignore"` for named tasks and handle `TaskIgnoredError`.
+  </Card>
+  <Card title="Waiting and Events" href="/guides/waiting-and-events" icon="bell">
+    Use `wait()` / `waitAll()`, graceful shutdown (`close()` / `reopen()`), `on()` events, and `subscribe()` / `getSnapshot()` with `maxHistory`.
+  </Card>
+  <Card title="Errors and API Reference" href="/guides/errors-and-api" icon="code">
+    Review all five error classes, validation errors, option types, and every `NinjaQueue` method.
+  </Card>
+</CardGroup>

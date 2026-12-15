@@ -1,0 +1,164 @@
+---
+title: Waiting and Events
+description: Understand wait() / waitAll() completion waiting, graceful shutdown with close() / reopen(), QueueEventMap with on(), and subscribe() with maxHistory.
+---
+
+`ninja-queue` provides `wait()` / `waitAll()` for awaiting currently active tasks, `close()` / `reopen()` for closing and reopening task admission, `on()` for subscribing to lifecycle events, and `getSnapshot()` / `subscribe()` for observing immutable state snapshots.
+
+## wait() and waitAll() [#wait-and-wait-all]
+
+`wait(matcher, options?)` tracks **only active (`"queued"` or `"running"`) tasks matching `matcher` at the time of the call**, waits until they reach a terminal state (`"fulfilled"`, `"rejected"`, or `"aborted"`), and resolves with a `WaitSummary`. `waitAll(options?)` is a shorthand that matches all currently active tasks.
+
+- **Zero matches**: If zero active tasks match when `wait()` or `waitAll()` is called, it resolves immediately with `{ total: 0, fulfilled: 0, rejected: 0, aborted: 0 }`.
+- **Tasks added while waiting**: Tasks added after `wait()` or `waitAll()` is called are not tracked.
+- **Matcher types**: Like `abort()`, `matcher` accepts a `string`, `RegExp` instance, or predicate function; passing any other value synchronously throws a `TypeError`.
+
+```ts wait.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 2 });
+
+queue.add(async () => "ok", { name: "job:1" });
+queue.add(
+  async () => {
+    throw new Error("boom");
+  },
+  { name: "job:2" },
+);
+
+// Wait for currently active tasks whose names start with "job:"
+const summary = await queue.wait(/^job:/);
+console.log(summary);
+// { total: 2, fulfilled: 1, rejected: 1, aborted: 0 }
+```
+
+`WaitOptions` accepts `signal?: AbortSignal`. Passing an already-aborted `signal` immediately rejects with `signal.reason`, and aborting the `signal` while waiting rejects the returned `NinjaPromise` with `signal.reason` without aborting the tracked tasks.
+
+### Matcher Exception Policy [#matcher-exceptions]
+
+When you pass a predicate function `(task: Readonly<TaskSnapshot>) => boolean` to `wait()`, it is evaluated synchronously only during the initial scan of active tasks at call time. If the predicate throws an error, the waiter cleans up its internal state and signal listener and **always propagates the error synchronously**.
+
+## Graceful Shutdown [#graceful-shutdown]
+
+To stop admitting new work and wait for all queued and running tasks to finish, combine `close()` and `waitAll()`.
+
+```ts graceful-shutdown.ts lineNumbers
+import { NinjaQueue, QueueClosedError } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 2 });
+
+queue.add(async () => "job-1");
+queue.add(async () => "job-2");
+
+// 1. Stop admitting new tasks while letting existing tasks finish
+queue.close();
+
+// 2. Wait for all currently active tasks to settle
+const summary = await queue.waitAll();
+console.log(summary); // { total: 2, fulfilled: 2, rejected: 0, aborted: 0 }
+
+// Calling add() while closed rejects with QueueClosedError
+try {
+  await queue.add(async () => "job-3");
+} catch (error) {
+  if (error instanceof QueueClosedError) {
+    console.log(error.message); // "Queue is closed"
+  }
+}
+
+// 3. Call reopen() if you want to reuse the same queue instance
+queue.reopen();
+console.log(await queue.add(async () => "job-4")); // "job-4"
+```
+
+Keep these details in mind when managing admission:
+
+- **`close()` behavior**: Sets `QueueSnapshot.isClosed` to `true`, emits the `"close"` event, and publishes the updated snapshot. Calling `close()` when already closed is a no-op (no `"close"` event or subscriber notification is emitted). Already admitted `"queued"` and `"running"` tasks continue executing to completion.
+- **`add()` while closed**: Calling `add()` while closed returns a `TaskPromise` rejected with `QueueClosedError` without admitting the task or emitting `"task:queued"`. Argument and option validation (`TypeError` for `fn`, `RangeError` for `priority`, `timeoutMs`, or `conflictPolicy`) still runs synchronously before the closed check.
+- **Why call `close()` before `waitAll()`**: Because `waitAll()` tracks only tasks active at call time, closing admission first guarantees no new tasks can enter after `waitAll()` starts, allowing the queue to drain cleanly.
+- **Reusing with `reopen()`**: Calling `reopen()` sets `isClosed` back to `false` so `add()` accepts new tasks again. Calling `reopen()` when already open is a no-op.
+- **Orthogonality with `pause()` / `resume()`**: `close()` / `reopen()` controls the **producer side** (new task admission), whereas `pause()` / `resume()` controls the **consumer side** (starting queued tasks). Neither `close()` nor `reopen()` modifies `isPaused`; if a paused queue is closed, queued tasks will not complete until `resume()` is called (or they are aborted via `abortAll()` / `clearQueue()`).
+
+## Events and on() [#events-and-on]
+
+Subscribe to queue lifecycle events with `queue.on(event, listener)`, which returns an unsubscribe function.
+
+| Event | Listener Arguments | When Emitted |
+| --- | --- | --- |
+| `"task:queued"` | `(task: Readonly<TaskSnapshot>)` | A task is admitted to the queue. |
+| `"task:start"` | `(task: Readonly<TaskSnapshot>)` | A task transitions to `"running"` and starts executing. |
+| `"task:fulfilled"` | `(task: Readonly<TaskSnapshot>, value: unknown)` | A task function resolves with a value. |
+| `"task:rejected"` | `(task: Readonly<TaskSnapshot>, error: unknown)` | A task function throws synchronously or rejects. |
+| `"task:aborted"` | `(task: Readonly<TaskSnapshot>, reason: unknown)` | A task is aborted by cancellation, timeout, replacement, or signal. |
+| `"task:settled"` | `(task: Readonly<TaskSnapshot>)` | Immediately after `"task:fulfilled"`, `"task:rejected"`, or `"task:aborted"`. |
+| `"close"` | `()` | New task admission is closed via `close()`. |
+| `"idle"` | `()` | `isIdle` transitions to `true` (zero active tasks and zero held slots). |
+
+```ts events.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue();
+
+const offStart = queue.on("task:start", (task) => {
+  console.log(`Started: ${task.id}`);
+});
+
+const offClose = queue.on("close", () => {
+  console.log("Queue admission is closed");
+});
+
+const offIdle = queue.on("idle", () => {
+  console.log("Queue is now idle");
+});
+
+await queue.add(async () => "done");
+queue.close();
+
+offStart();
+offClose();
+offIdle();
+```
+
+Key guarantees of `on()`:
+
+- **Deduplication**: Listeners are stored in a `Set` per event, so registering the exact same function reference multiple times only invokes it once per event and a single unsubscribe call removes it.
+- **Error isolation**: Errors thrown inside a listener are caught and ignored so other listeners and queue execution continue unaffected.
+- **Snapshot iteration**: Listeners are copied into a temporary `Set` at emit time, so listeners added inside another listener are not invoked during the current emission.
+
+## getSnapshot() and subscribe() [#snapshots-and-subscribe]
+
+`getSnapshot()` returns a frozen `QueueSnapshot`. Because the cached snapshot reference only changes when queue state mutates, it integrates cleanly with external store hooks such as React's `useSyncExternalStore`.
+
+```ts subscribe.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1, maxHistory: 5 });
+
+const unsubscribe = queue.subscribe((snapshot) => {
+  console.log({
+    running: snapshot.runningCount,
+    queued: snapshot.queuedCount,
+    isClosed: snapshot.isClosed,
+    isIdle: snapshot.isIdle,
+    totalTasks: snapshot.tasks.length,
+  });
+});
+
+await queue.add(async () => "done");
+unsubscribe();
+```
+
+### maxHistory Retention and Display Order [#max-history-order]
+
+When `maxHistory` is set to `1` or greater, completed task snapshots are retained with two distinct ordering rules:
+
+- **Eviction order (completion order)**: Settled entries are pushed to history in the order they finish, and the oldest finished entry is evicted first when history exceeds `maxHistory`.
+- **Current snapshot order**: The current implementation merges active tasks with retained history and sorts them by registration order (ascending internal sequence).
+
+However, this ordering reflects current behavior and is not a strict public contract. If your application requires a guaranteed display order, sort explicitly using `createdAt` or your own ordering key.
+
+### Deduplication and Listener Reentrancy [#deduplication-and-reentrancy]
+
+- **Deduplication**: Like `on()`, `subscribe()` stores listeners in a `Set`, preventing duplicate registrations of the same function reference.
+- **Change detection**: Subscribers are only notified when a new snapshot reference is produced.
+- **Reentrancy protection**: If a subscriber mutates queue state (such as calling `add()` or `pause()`) during notification, `NinjaQueue` restarts notification with the latest snapshot—up to a maximum of 100 passes. If mutations continue beyond 100 passes, it performs one final notification pass with the latest snapshot and stops re-entering to prevent infinite loops.

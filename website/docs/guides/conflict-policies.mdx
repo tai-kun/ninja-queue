@@ -1,0 +1,120 @@
+---
+title: 競合ポリシー
+description: 名前付きタスクに対する conflictPolicy（"allow" / "replace" / "ignore"）、defaultConflictPolicy、TaskIgnoredError、および名前未指定時の挙動を解説します。
+---
+
+`add()` に `name` を指定すると、同じ名前を持つアクティブなタスク（`"queued"` または `"running"`）がキューにすでに存在する場合の扱いを制御できます。
+
+## 名前付きタスクと競合判定 [#named-tasks]
+
+競合ポリシー（`ConflictPolicy`）は `"allow"`、`"replace"`、`"ignore"` の 3 種類です。
+
+- **競合対象**: 同じ `name` を持ち、現在のステータスが `"queued"` または `"running"` のタスクだけが競合対象になります。すでに完了・失敗・中断して履歴（`maxHistory`）へ移ったタスクとは競合しません。
+- **名前未指定時の扱い**: `options.name` を省略（`undefined`）したタスクは、たとえ `defaultConflictPolicy` や `options.conflictPolicy` に `"replace"` や `"ignore"` が指定されていても、**常に `"allow"` として扱われます**。ただし、`conflictPolicy` に不正な値を指定した場合の `RangeError` 検証は実行されます。
+
+## ポリシーの種類 [#policies]
+
+### allow（デフォルト） [#policy-allow]
+
+同名タスクが存在しても制限せず、新しいタスクをそのままキューに追加します。
+
+```ts policy-allow.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 2 });
+
+const a = queue.add(async () => "first", { name: "sync" });
+const b = queue.add(async () => "second", { name: "sync" });
+
+console.log(await Promise.all([a, b])); // ["first", "second"]
+```
+
+### ignore [#policy-ignore]
+
+同名のアクティブタスクが 1 件以上存在する場合、新しいタスクをキューへ追加せず、即座に `TaskIgnoredError` で拒否された `TaskPromise` を返します。
+
+```ts policy-ignore.ts lineNumbers
+import { NinjaQueue, TaskIgnoredError } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  concurrency: 1,
+  defaultConflictPolicy: "ignore",
+});
+
+const first = queue.add(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return "completed";
+}, { name: "refresh-token" });
+
+const duplicate = queue.add(async () => "skipped", { name: "refresh-token" });
+
+try {
+  await duplicate;
+} catch (error) {
+  if (error instanceof TaskIgnoredError) {
+    console.log(error.taskName); // "refresh-token"
+  }
+}
+
+console.log(await first); // "completed"
+```
+
+`"ignore"` で拒否された場合、新しいタスクはキューに登録されないため `"task:queued"` や `"task:aborted"` などのイベントは発火しません。また、返された `TaskPromise` の `cancel()` を呼んでも何も起きません。
+
+### replace [#policy-replace]
+
+同名のアクティブタスク（`"queued"` と `"running"` の両方）をすべて `new TaskAbortedError()` で中断してから、新しいタスクをキューに追加します。
+
+```ts policy-replace.ts lineNumbers
+import { NinjaQueue, TaskAbortedError } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1 });
+
+const oldTask = queue.add(
+  async ({ signal }) => {
+    await new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  },
+  { name: "search" },
+);
+
+const newTask = queue.add(async () => "latest-results", {
+  name: "search",
+  conflictPolicy: "replace",
+});
+
+try {
+  await oldTask;
+} catch (error) {
+  console.log(error instanceof TaskAbortedError); // true
+}
+
+console.log(await newTask); // "latest-results"
+```
+
+`"replace"` の実行中はポンプ（待機タスクの開始処理）が一時停止されます。既存タスクの中断にともなうイベントリスナーや購読者から同名タスクが再投入されるケースにも対応するため、アクティブな同名タスクがなくなるまで最大 100 パスまで中断を繰り返してから新しいタスクを登録し、ポンプを再開します。
+
+:::note
+実行中だった旧タスクが即座に終わらない非同期処理を行っていた場合、[中断時の並列枠保持](/guides/cancellation-and-timeouts#slot-retention)の仕様により、旧タスクの非同期処理が決着するまで新しいタスクはスロットの空きを待ちます。
+:::
+
+## デフォルト設定とタスク単位の上書き [#defaults-and-overrides]
+
+キュー全体の方針を `NinjaQueueOptions.defaultConflictPolicy` で指定し、特定のタスクだけ `AddTaskOptions.conflictPolicy` で上書きできます。
+
+```ts conflict-override.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  defaultConflictPolicy: "ignore",
+});
+
+// このタスクだけは既存を置き換えて必ず実行します
+queue.add(async () => "forced-sync", {
+  name: "sync",
+  conflictPolicy: "replace",
+});
+```
+
+なお、同じ `add()` 呼び出しで、すでに中断済みの `options.signal` と `conflictPolicy` を同時に渡した場合は、事前中断チェックが先に評価されるため、`signal.reason` で即座に拒否されます。

@@ -1,0 +1,120 @@
+---
+title: Conflict Policies
+description: Configure conflictPolicy ("allow", "replace", "ignore") and defaultConflictPolicy for named tasks, and handle TaskIgnoredError.
+---
+
+When you pass a `name` to `add()`, you can configure how `NinjaQueue` handles conflicts with existing active (`"queued"` or `"running"`) tasks that share the same name.
+
+## Named Tasks and Conflict Detection [#named-tasks]
+
+`ConflictPolicy` supports three values: `"allow"`, `"replace"`, and `"ignore"`.
+
+- **Active scope**: Only tasks currently in `"queued"` or `"running"` with the exact same `name` count as conflicts. Settled tasks stored in history (`maxHistory`) never conflict.
+- **Unnamed tasks**: If `options.name` is omitted (`undefined`), the task is **always treated as `"allow"`**, even when `defaultConflictPolicy` or `options.conflictPolicy` is `"replace"` or `"ignore"`. (Validation for an invalid `conflictPolicy` value still throws `RangeError`.)
+
+## Policies [#policies]
+
+### allow (Default) [#policy-allow]
+
+Admits the new task into the queue regardless of existing active tasks with the same name.
+
+```ts policy-allow.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 2 });
+
+const a = queue.add(async () => "first", { name: "sync" });
+const b = queue.add(async () => "second", { name: "sync" });
+
+console.log(await Promise.all([a, b])); // ["first", "second"]
+```
+
+### ignore [#policy-ignore]
+
+If at least one active task with the same `name` exists, the new task is not queued and `add()` immediately returns a `TaskPromise` rejected with `TaskIgnoredError`.
+
+```ts policy-ignore.ts lineNumbers
+import { NinjaQueue, TaskIgnoredError } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  concurrency: 1,
+  defaultConflictPolicy: "ignore",
+});
+
+const first = queue.add(async () => {
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return "completed";
+}, { name: "refresh-token" });
+
+const duplicate = queue.add(async () => "skipped", { name: "refresh-token" });
+
+try {
+  await duplicate;
+} catch (error) {
+  if (error instanceof TaskIgnoredError) {
+    console.log(error.taskName); // "refresh-token"
+  }
+}
+
+console.log(await first); // "completed"
+```
+
+When ignored, no `"task:queued"` or `"task:aborted"` events are emitted for the skipped task, and calling `cancel()` on the returned `TaskPromise` is a no-op.
+
+### replace [#policy-replace]
+
+Aborts all active tasks (`"queued"` and `"running"`) with the same `name` using `new TaskAbortedError()`, then queues the new task.
+
+```ts policy-replace.ts lineNumbers
+import { NinjaQueue, TaskAbortedError } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1 });
+
+const oldTask = queue.add(
+  async ({ signal }) => {
+    await new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  },
+  { name: "search" },
+);
+
+const newTask = queue.add(async () => "latest-results", {
+  name: "search",
+  conflictPolicy: "replace",
+});
+
+try {
+  await oldTask;
+} catch (error) {
+  console.log(error instanceof TaskAbortedError); // true
+}
+
+console.log(await newTask); // "latest-results"
+```
+
+During `"replace"`, the queue suspends pumping and loops up to 100 passes to abort matching active tasks—even if event listeners or subscribers re-enqueue a task with the same name during abort notifications—before admitting the new task and resuming the pump.
+
+:::note
+If the replaced task was already running and takes time to settle asynchronously, [concurrency slot retention](/guides/cancellation-and-timeouts#slot-retention) ensures the new task waits until the old task's slot is released.
+:::
+
+## Defaults and Per-Task Overrides [#defaults-and-overrides]
+
+Set a queue-wide default with `NinjaQueueOptions.defaultConflictPolicy` and override it per call with `AddTaskOptions.conflictPolicy`.
+
+```ts conflict-override.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  defaultConflictPolicy: "ignore",
+});
+
+// Override the default to force replacement for this call
+queue.add(async () => "forced-sync", {
+  name: "sync",
+  conflictPolicy: "replace",
+});
+```
+
+If an already-aborted `options.signal` is passed alongside `conflictPolicy`, the pre-aborted signal check runs first and rejects immediately with `signal.reason`.

@@ -2,6 +2,6 @@ import { defineMeta } from "blume";
 
 export default defineMeta({
   icon: "rocket",
-  pages: [],
+  pages: ["quick-start"],
   title: "Getting Started",
 });

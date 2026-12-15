@@ -1,0 +1,183 @@
+---
+title: Cancellation and Timeouts
+description: Use TaskPromise.cancel(), external AbortSignal isolation, abort() / clearQueue(), timeoutMs (0ms and > 2^31-1ms), and slot retention.
+---
+
+`ninja-queue` unifies individual cancellation, external `AbortSignal` integration, bulk aborts, and timeouts under a single cancellation model.
+
+## Canceling with TaskPromise.cancel() [#task-promise-cancel]
+
+Every `TaskPromise<T>` returned by `queue.add()` provides a `cancel(reason?)` method.
+
+```ts task-cancel.ts lineNumbers
+import { NinjaQueue, TaskAbortedError } from "ninja-queue";
+
+const queue = new NinjaQueue();
+
+const task = queue.add(async ({ signal }) => {
+  const response = await fetch("https://example.com/data", { signal });
+  return response.text();
+});
+
+// Rejects with TaskAbortedError when reason is omitted
+task.cancel();
+
+// Or provide a custom reason
+// task.cancel(new Error("User navigated away"));
+```
+
+- Cancellation applies only while the task is `"queued"` or `"running"`, rejecting the `TaskPromise` with `reason` (or `new TaskAbortedError()` when omitted).
+- `context.signal` passed to the task function is aborted at the same time so you can cancel `fetch` calls or clear timers.
+- Calling `cancel()` on a task that has already settled (`"fulfilled"`, `"rejected"`, or `"aborted"`) is a no-op.
+
+## Integrating an External AbortSignal [#external-abort-signal]
+
+Pass an external `AbortSignal` via `options.signal` in `add()` to abort the task when that signal fires.
+
+```ts external-signal.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue();
+const controller = new AbortController();
+
+const task = queue.add(
+  async ({ signal }) => {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 1000);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        },
+        { once: true },
+      );
+    });
+  },
+  { signal: controller.signal },
+);
+
+controller.abort(new Error("Request canceled"));
+```
+
+If `signal.aborted` is already `true` when `add()` is called, the task is never queued (no `"task:queued"` event is emitted) and `add()` immediately returns a `TaskPromise` rejected with `signal.reason`.
+
+### Composite Signals and Post-Settlement Isolation [#signal-isolation]
+
+`ninja-queue` does not pass `options.signal` directly to your task function. Instead, it creates a dedicated internal `AbortController` per task and exposes its signal as `context.signal`.
+
+- External `signal` aborts, timeouts, `task.cancel()`, `abort()`, and `conflictPolicy: "replace"` all converge onto `context.signal`.
+- As soon as a task settles (`"fulfilled"`, `"rejected"`, or `"aborted"`), the listener attached to the external `options.signal` is removed immediately. Therefore, **aborting the external `AbortController` after the task has settled has zero effect on `context.signal` or the queue**.
+
+## abort(), abortAll(), and clearQueue() [#bulk-abort-and-clear]
+
+Use these three methods to abort multiple tasks at once:
+
+| Method | Target Statuses | Default Reason | Return Value |
+| --- | --- | --- | --- |
+| `abort(matcher, reason?)` | `"queued"` and `"running"` | `new TaskAbortedError()` | Number of tasks aborted |
+| `abortAll(reason?)` | All `"queued"` and `"running"` tasks | `new TaskAbortedError()` | Number of tasks aborted |
+| `clearQueue(reason?)` | `"queued"` tasks only | `new TaskAbortedError()` | Number of tasks aborted |
+
+`TaskMatcher` passed to `abort()` accepts three forms:
+
+- `string`: Exact match against `snapshot.name`.
+- `RegExp`: Matches against `snapshot.name` (unnamed tasks never match). The `RegExp` is cloned when called and its `lastIndex` is reset to `0` before each test, so `g` and `y` flags never mutate the original `RegExp`'s `lastIndex` and always match from the start.
+- `(task: Readonly<TaskSnapshot>) => boolean`: Predicate function receiving the task snapshot.
+
+Passing a value other than a string, `RegExp` instance, or function as `matcher` synchronously throws a `TypeError`.
+
+```ts bulk-abort.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1 });
+
+queue.add(async () => new Promise(() => {}), { name: "sync:users" });
+queue.add(async () => "queued-1", { name: "sync:posts" });
+queue.add(async () => "queued-2", { name: "cleanup" });
+
+// Aborts only queued tasks (the running "sync:users" task continues)
+const cleared = queue.clearQueue();
+console.log(cleared); // 2
+
+// Aborts active tasks whose name starts with "sync:"
+const aborted = queue.abort(/^sync:/);
+console.log(aborted); // 1
+```
+
+`abort()`, `abortAll()`, and `clearQueue()` suspend the internal pump while iterating so queued tasks do not start mid-operation.
+
+## Timeouts [#timeouts]
+
+Configure a queue-wide `defaultTimeoutMs` or override it per task with `timeoutMs` (in milliseconds). When both are present, `timeoutMs` takes precedence.
+
+```ts timeout.ts lineNumbers
+import { NinjaQueue, TaskTimeoutError } from "ninja-queue";
+
+const queue = new NinjaQueue({ defaultTimeoutMs: 5000 });
+
+const fastTask = queue.add(
+  async ({ signal }) => {
+    await new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  },
+  { timeoutMs: 50 },
+);
+
+try {
+  await fastTask;
+} catch (error) {
+  if (error instanceof TaskTimeoutError) {
+    console.log(error.timeoutMs); // 50
+  }
+}
+```
+
+The timeout countdown starts when the task enters the `"running"` state—not while it waits in the queue. When a timeout fires, the task is aborted with `new TaskTimeoutError(timeoutMs)` and `context.signal` is aborted.
+
+### Zero Timeouts and Long Delays [#timeout-edge-cases]
+
+- **`timeoutMs: 0`**: Immediately after `"task:start"` is emitted and the snapshot is published, the task is aborted with `new TaskTimeoutError(0)` before `fn` is invoked (so `fn` never runs). If a `"task:start"` listener already aborted the task for another reason, that earlier reason wins.
+- **Delays exceeding `2^31 - 1` ms**: JavaScript's `setTimeout` overflows and fires immediately for delays above `2,147,483,647` ms (~24.8 days). `ninja-queue` chunks remaining time into intervals of at most `2,147,483,647` ms so multi-week timeouts fire accurately.
+
+## Retaining Concurrency Slots on Abort [#slot-retention]
+
+A key guarantee of `ninja-queue` is that **when a running task is aborted after its function `fn` has been invoked, its concurrency slot (`runningCount`) remains held until the underlying promise returned by `fn` settles**.
+
+```ts slot-retention.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1, maxHistory: 0 });
+let releaseCleanup!: () => void;
+
+const first = queue.add(async () => {
+  // Simulates async cleanup that finishes later despite abort
+  await new Promise<void>((resolve) => {
+    releaseCleanup = resolve;
+  });
+});
+
+const second = queue.add(async () => "second-done");
+
+// Canceling the first task rejects `first` immediately
+first.cancel();
+
+// Its concurrency slot remains held until the async work actually finishes
+console.log(queue.getSnapshot().runningCount); // 1
+console.log(queue.getSnapshot().queuedCount); // 1
+console.log(queue.getSnapshot().isIdle); // false
+
+// Once cleanup resolves, the slot is released and the second task starts
+releaseCleanup();
+console.log(await second); // "second-done"
+```
+
+:::note
+This behavior holds even when `maxHistory: 0`. The aborted task is removed from `getSnapshot().tasks`, yet `runningCount` stays incremented and `isIdle` remains `false` until the underlying promise finishes.
+:::
+
+Conversely, no slot is held when a task is aborted before `fn` is invoked:
+
+1. Aborted while `"queued"` (via `cancel()`, `clearQueue()`, `abort()`, external `signal`, or `"replace"`).
+2. Aborted right after entering `"running"` via `timeoutMs: 0` or inside a `"task:start"` listener before `fn` executes.

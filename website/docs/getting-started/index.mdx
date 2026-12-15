@@ -1,6 +1,57 @@
 ---
 title: はじめに
-description: ""
+description: ninja-queue の導入概要、ESM-only や Node.js 22 以上、モダンブラウザーなどのランタイム要件、およびインストール手順を説明します。
 ---
 
-このページはテンプレートの初期出力です。
+## 概要 [#overview]
+
+`ninja-queue` は、非同期処理の実行順序・並列数・キャンセル・タイムアウト・競合解決を一元管理するためのタスクキューライブラリです。Node.js とブラウザーのどちらのランタイムにも依存しない標準 Web API（`AbortController`、`AbortSignal`、`Promise`、`setTimeout`）と `ninja-promise` を基盤として実装されています。
+
+## ランタイム要件 [#requirements]
+
+`ninja-queue` を利用する前に、次の環境要件を満たしていることを確認してください。
+
+| 項目 | 要件 | 補足 |
+| --- | --- | --- |
+| モジュール形式 | ESM-only（`"type": "module"`） | CommonJS の `require()` には対応していません。 |
+| Node.js | `>= 22.0.0` | `package.json` の `engines.node` で定義されています。 |
+| ブラウザー | モダンブラウザー | `AbortController`、`AbortSignal.reason`、ES モジュールが必要です。 |
+| TypeScript | 型定義同梱 | `dist/index.d.ts` がパッケージに含まれています。 |
+
+:::note
+`ninja-queue` は `"sideEffects": false` を宣言したピュア ESM パッケージです。バンドラーによるツリーシェイキングにも対応しています。
+:::
+
+## インストール [#installation]
+
+お好みのパッケージマネージャーで `ninja-queue` をインストールしてください。
+
+```package-install
+npm i ninja-queue
+```
+
+`pnpm` または `npm` を直接使用する場合は、次のコマンドを実行します。
+
+<Tabs>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add ninja-queue
+    ```
+  </Tab>
+  <Tab title="npm">
+    ```bash
+    npm install ninja-queue
+    ```
+  </Tab>
+</Tabs>
+
+## 次のステップ [#next-steps]
+
+<CardGroup cols={2}>
+  <Card title="クイックスタート" href="/getting-started/quick-start" icon="play">
+    タスクの追加、キャンセル、完了待機、スナップショット取得の基本を試します。
+  </Card>
+  <Card title="ガイド一覧" href="/guides" icon="book-open">
+    スケジューリングや競合ポリシーなどの詳細仕様を確認します。
+  </Card>
+</CardGroup>

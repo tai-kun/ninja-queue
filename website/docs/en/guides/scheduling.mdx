@@ -1,0 +1,95 @@
+---
+title: Scheduling
+description: Control concurrency with setConcurrency(), order tasks by priority and FIFO, and manage flow with autoStart, pause(), and resume().
+---
+
+`NinjaQueue` combines concurrency limits, numeric priorities, and pause state to determine which queued task runs next.
+
+## Concurrency Control [#concurrency-control]
+
+Use the `concurrency` option in the constructor to limit how many tasks run at the same time. The default is `Infinity` (unlimited).
+
+```ts concurrency.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 3 });
+```
+
+`concurrency` must be `Infinity` or an integer greater than or equal to `1`. Passing `0`, negative numbers, fractions, or `NaN` throws a `RangeError`.
+
+### Changing Concurrency Dynamically [#dynamic-concurrency]
+
+Call `setConcurrency(concurrency)` to update the concurrency limit at runtime.
+
+```ts dynamic-concurrency.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({ concurrency: 1 });
+
+// Increasing the limit immediately starts queued tasks unless the queue is paused
+queue.setConcurrency(4);
+
+// Decreasing the limit never aborts running tasks; new tasks wait until
+// active slots drop below the new limit
+queue.setConcurrency(2);
+```
+
+- Passing the current `concurrency` value is a no-op (no snapshot invalidation or `subscribe()` notification occurs).
+- Invalid values throw a `RangeError`, matching the constructor validation.
+
+## Priority and FIFO [#priority-and-fifo]
+
+Pass `priority` to `add()` to control execution order. The default is `0`, and **higher numbers run first**. Negative and fractional numbers are also supported, though only finite numbers are allowed—passing non-finite values (`NaN`, `Infinity`, or `-Infinity`) throws a `RangeError`.
+
+When multiple queued tasks share the same `priority`, they run in insertion order (FIFO).
+
+```ts priority.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  autoStart: false,
+  concurrency: 1,
+});
+
+const order: string[] = [];
+
+queue.add(async () => void order.push("normal-1"), { priority: 0 });
+queue.add(async () => void order.push("low"), { priority: -5 });
+queue.add(async () => void order.push("high"), { priority: 10 });
+queue.add(async () => void order.push("normal-2"), { priority: 0 });
+
+queue.resume();
+await queue.waitAll();
+
+console.log(order); // ["high", "normal-1", "normal-2", "low"]
+```
+
+## Pause and Resume [#pause-and-resume]
+
+Initialize the queue with `autoStart: false` or call `pause()` at runtime to put the queue into a paused state (`isPaused: true`).
+
+```ts pause-resume.ts lineNumbers
+import { NinjaQueue } from "ninja-queue";
+
+const queue = new NinjaQueue({
+  autoStart: false,
+  concurrency: 2,
+});
+
+const task = queue.add(async () => "ready");
+console.log(queue.getSnapshot().isPaused); // true
+console.log(queue.getSnapshot().queuedCount); // 1
+
+queue.resume();
+console.log(await task); // "ready"
+```
+
+Keep these behaviors in mind when pausing and resuming:
+
+- **`pause()`**: Tasks already in the `"running"` state continue to completion, while new and `"queued"` tasks are prevented from starting. Calling `pause()` when already paused is a no-op.
+- **`resume()`**: Clears the paused state and immediately pumps queued tasks into available concurrency slots. Calling `resume()` when not paused is a no-op.
+- **`isPaused` vs `isIdle`**: `isPaused` indicates whether new task starts are suspended, whereas `isIdle` indicates whether there are zero active tasks and zero held slots. As long as queued or running tasks exist, `isIdle` remains `false` even when `isPaused` is `true`.
+
+:::note
+`pause()` and `resume()` control the **consumer side** (starting queued tasks) and are orthogonal to `close()` and `reopen()`, which control the **producer side** (admitting new tasks via `add()`). While paused, `add()` still admits tasks unless the queue is also closed; conversely, calling `close()` or `reopen()` does not alter `isPaused`, so execution can be paused or resumed independently. See [Graceful Shutdown](/guides/waiting-and-events#graceful-shutdown) for details.
+:::

@@ -1,6 +1,57 @@
 ---
 title: Getting Started
-description: ""
+description: Introduction to ninja-queue, runtime requirements (ESM-only, Node.js >= 22, modern browsers), and installation steps.
 ---
 
-This page is the template's initial output.
+## Overview [#overview]
+
+`ninja-queue` is a task queue library for coordinating asynchronous work with deterministic scheduling, concurrency limits, cancellation, timeouts, and conflict resolution. It is built on standard Web APIs (`AbortController`, `AbortSignal`, `Promise`, `setTimeout`) and `ninja-promise`, allowing identical code to run in both Node.js and browsers.
+
+## Requirements [#requirements]
+
+Verify that your environment meets the following requirements before installing `ninja-queue`.
+
+| Requirement | Specification | Notes |
+| --- | --- | --- |
+| Module format | ESM-only (`"type": "module"`) | CommonJS `require()` is not supported. |
+| Node.js | `>= 22.0.0` | Declared in `engines.node` of `package.json`. |
+| Browsers | Modern browsers | Requires `AbortController`, `AbortSignal.reason`, and native ES modules. |
+| TypeScript | Bundled types | Ships `dist/index.d.ts` with full type definitions. |
+
+:::note
+`ninja-queue` declares `"sideEffects": false` and ships pure ESM output for tree-shaking in modern bundlers.
+:::
+
+## Installation [#installation]
+
+Install `ninja-queue` using your preferred package manager.
+
+```package-install
+npm i ninja-queue
+```
+
+If you run `pnpm` or `npm` directly:
+
+<Tabs>
+  <Tab title="pnpm">
+    ```bash
+    pnpm add ninja-queue
+    ```
+  </Tab>
+  <Tab title="npm">
+    ```bash
+    npm install ninja-queue
+    ```
+  </Tab>
+</Tabs>
+
+## Next Steps [#next-steps]
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" href="/getting-started/quick-start" icon="play">
+    Add tasks, cancel work, await completion, and inspect queue snapshots.
+  </Card>
+  <Card title="Guides" href="/guides" icon="book-open">
+    Dive into scheduling, cancellation, conflict policies, and event subscriptions.
+  </Card>
+</CardGroup>

@@ -1,0 +1,349 @@
+---
+title: Errors and API Reference
+description: Reference for the five NinjaQueueError classes, RangeError and TypeError validation, snapshot types, and NinjaQueue methods.
+---
+
+This reference documents all exported error classes, validation errors, option and snapshot types, and `NinjaQueue` methods.
+
+## Error Classes [#error-classes]
+
+`ninja-queue` exports `NinjaQueueError` (extending `Error`) along with four specialized subclasses.
+
+```mermaid
+classDiagram
+  Error <|-- NinjaQueueError
+  NinjaQueueError <|-- TaskAbortedError
+  NinjaQueueError <|-- TaskTimeoutError
+  NinjaQueueError <|-- TaskIgnoredError
+  NinjaQueueError <|-- QueueClosedError
+```
+
+| Class | `name` Property | Extra Properties | Constructor and Usage |
+| --- | --- | --- | --- |
+| `NinjaQueueError` | `"NinjaQueueError"` | — | `(message: string, options?: ErrorOptions)`. Base error class for all queue errors. |
+| `TaskAbortedError` | `"TaskAbortedError"` | — | `(message = "Task was aborted", options?: ErrorOptions)`. Default rejection reason for `cancel()`, `abort()`, `abortAll()`, `clearQueue()`, and `conflictPolicy: "replace"`. |
+| `TaskTimeoutError` | `"TaskTimeoutError"` | `readonly timeoutMs: number` | `(timeoutMs: number, options?: ErrorOptions)`. Formats message as `` `Task timed out after ${timeoutMs}ms` `` and serves as the rejection reason on timeout. |
+| `TaskIgnoredError` | `"TaskIgnoredError"` | `readonly taskName: string` | `(taskName: string, options?: ErrorOptions)`. Formats message as `` `Task "${taskName}" was ignored due to conflictPolicy: "ignore"` `` when a conflicting named task is skipped. |
+| `QueueClosedError` | `"QueueClosedError"` | — | `(message = "Queue is closed", options?: ErrorOptions)`. Rejection reason when calling `add()` on a queue closed via `close()`. |
+
+```ts errors.ts lineNumbers
+import {
+  NinjaQueueError,
+  QueueClosedError,
+  TaskAbortedError,
+  TaskIgnoredError,
+  TaskTimeoutError,
+} from "ninja-queue";
+
+function handleQueueError(error: unknown): void {
+  if (error instanceof TaskTimeoutError) {
+    console.error(`Timed out (${error.timeoutMs}ms)`);
+  } else if (error instanceof TaskIgnoredError) {
+    console.error(`Ignored due to conflict: ${error.taskName}`);
+  } else if (error instanceof QueueClosedError) {
+    console.error(`Queue is closed: ${error.message}`);
+  } else if (error instanceof TaskAbortedError) {
+    console.error(`Aborted: ${error.message}`);
+  } else if (error instanceof NinjaQueueError) {
+    console.error(`Queue error: ${error.message}`);
+  }
+}
+```
+
+## Argument and Option Validation Errors [#validation-errors]
+
+Passing invalid arguments or option values to the `NinjaQueue` constructor, `setConcurrency()`, `add()`, `abort()`, or `wait()` synchronously throws a `RangeError` or `TypeError` without mutating queue state.
+
+| Option / Argument | Valid Values | Error Thrown |
+| --- | --- | --- |
+| `fn` (`add()`) | Function (`typeof fn === "function"`) | `TypeError` |
+| `matcher` (`abort()` / `wait()`) | `string`, `RegExp` instance, or predicate function | `TypeError` |
+| `concurrency` | `Infinity` or an integer `>= 1` | `RangeError` |
+| `maxHistory` | Integer `>= 0` | `RangeError` |
+| `priority` (`add()`) | `undefined` or finite number (`Number.isFinite(v)`) | `RangeError` |
+| `defaultTimeoutMs` / `timeoutMs` | `undefined` or finite number `>= 0` | `RangeError` |
+| `defaultConflictPolicy` / `conflictPolicy` | `"allow"` \| `"replace"` \| `"ignore"` | `RangeError` |
+
+:::note
+Passing a non-object such as `null` as the `options` argument itself throws a standard JavaScript `TypeError` during object destructuring.
+:::
+
+## Options and Types [#options-and-types]
+
+### NinjaQueueOptions [#type-ninja-queue-options]
+
+Queue-wide configuration passed to `new NinjaQueue(options?)`.
+
+<TypeTable
+  type={{
+    concurrency: {
+      type: "[#opt-concurrency]number",
+      default: "Infinity",
+      description: "Maximum number of tasks running concurrently. Must be Infinity or an integer >= 1.",
+    },
+    autoStart: {
+      type: "[#opt-auto-start]boolean",
+      default: "true",
+      description: "When false, starts the queue paused until resume() is called.",
+    },
+    maxHistory: {
+      type: "[#opt-max-history]number",
+      default: "0",
+      description: "Maximum number of settled task snapshots retained in QueueSnapshot.tasks. Must be an integer >= 0.",
+    },
+    defaultConflictPolicy: {
+      type: '[#opt-default-conflict-policy]"allow" | "replace" | "ignore"',
+      default: '"allow"',
+      description: "Default conflict policy applied to named tasks.",
+    },
+    defaultTimeoutMs: {
+      type: "[#opt-default-timeout-ms]number",
+      description: "Default timeout in milliseconds starting once a task begins running. Disabled when omitted.",
+    },
+  }}
+/>
+
+### AddTaskOptions [#type-add-task-options]
+
+Per-task options passed to `queue.add(fn, options?)`.
+
+<TypeTable
+  type={{
+    name: {
+      type: "[#add-name]string",
+      description: "Optional name used by conflict policies and string/RegExp matchers in abort() or wait().",
+    },
+    signal: {
+      type: "[#add-signal]AbortSignal",
+      description: "External AbortSignal linked to this task. Rejects immediately if already aborted.",
+    },
+    priority: {
+      type: "[#add-priority]number",
+      default: "0",
+      description: "Execution priority. Must be a finite number (throws RangeError otherwise). Higher numbers run earlier; ties break in FIFO order.",
+    },
+    timeoutMs: {
+      type: "[#add-timeout-ms]number",
+      description: "Per-task timeout in milliseconds. Overrides defaultTimeoutMs.",
+    },
+    conflictPolicy: {
+      type: '[#add-conflict-policy]"allow" | "replace" | "ignore"',
+      description: 'Conflict policy for this named task. Always treated as "allow" when name is omitted.',
+    },
+  }}
+/>
+
+### WaitOptions and WaitSummary [#type-wait-options]
+
+Options and summary return type for `wait()` and `waitAll()`.
+
+<TypeTable
+  type={{
+    signal: {
+      type: "[#wait-signal]AbortSignal",
+      description: "AbortSignal used to cancel waiting.",
+    },
+  }}
+/>
+
+`WaitSummary` exposes these readonly counters:
+
+<TypeTable
+  type={{
+    total: {
+      type: "[#summary-total]number",
+      required: true,
+      description: "Total number of unique tasks tracked.",
+    },
+    fulfilled: {
+      type: "[#summary-fulfilled]number",
+      required: true,
+      description: "Count of fulfilled tasks.",
+    },
+    rejected: {
+      type: "[#summary-rejected]number",
+      required: true,
+      description: "Count of rejected tasks.",
+    },
+    aborted: {
+      type: "[#summary-aborted]number",
+      required: true,
+      description: "Count of aborted tasks.",
+    },
+  }}
+/>
+
+### TaskContext, TaskSnapshot, and QueueSnapshot [#type-snapshots]
+
+Definitions of `TaskContext` passed to task functions, `TaskSnapshot`, and `QueueSnapshot`.
+
+<Tabs>
+  <Tab title="TaskContext">
+    <TypeTable
+      type={{
+        id: {
+          type: "[#ctx-id]string",
+          required: true,
+          description: 'Auto-generated unique task ID (for example, "task-1").',
+        },
+        name: {
+          type: "[#ctx-name]string",
+          description: "Task name passed to add(), omitted if undefined.",
+        },
+        signal: {
+          type: "[#ctx-signal]AbortSignal",
+          required: true,
+          description: "Queue-managed AbortSignal for this task.",
+        },
+      }}
+    />
+  </Tab>
+  <Tab title="TaskSnapshot">
+    <TypeTable
+      type={{
+        id: {
+          type: "[#task-id]string",
+          required: true,
+          description: "Unique task ID.",
+        },
+        name: {
+          type: "[#task-name]string",
+          description: "Optional task name.",
+        },
+        status: {
+          type: '[#task-status]"queued" | "running" | "fulfilled" | "rejected" | "aborted"',
+          required: true,
+          description: "Current task status.",
+        },
+        priority: {
+          type: "[#task-priority]number",
+          required: true,
+          description: "Numeric task priority.",
+        },
+        createdAt: {
+          type: "[#task-created-at]number",
+          required: true,
+          description: "Unix timestamp in milliseconds when the task was queued.",
+        },
+        startedAt: {
+          type: "[#task-started-at]number",
+          description: "Unix timestamp in milliseconds when execution started.",
+        },
+        finishedAt: {
+          type: "[#task-finished-at]number",
+          description: "Unix timestamp in milliseconds when the task settled.",
+        },
+      }}
+    />
+  </Tab>
+  <Tab title="QueueSnapshot">
+    <TypeTable
+      type={{
+        concurrency: {
+          type: "[#queue-concurrency]number",
+          required: true,
+          description: "Current concurrency limit.",
+        },
+        isPaused: {
+          type: "[#queue-is-paused]boolean",
+          required: true,
+          description: "Whether starting new tasks is paused.",
+        },
+        isClosed: {
+          type: "[#queue-is-closed]boolean",
+          required: true,
+          description: "Whether admitting new tasks is closed via close().",
+        },
+        runningCount: {
+          type: "[#queue-running-count]number",
+          required: true,
+          description: "Number of currently held concurrency slots (including aborted tasks still settling).",
+        },
+        queuedCount: {
+          type: "[#queue-queued-count]number",
+          required: true,
+          description: 'Number of tasks currently in the "queued" state.',
+        },
+        isIdle: {
+          type: "[#queue-is-idle]boolean",
+          required: true,
+          description: "Whether there are zero active tasks and zero held slots.",
+        },
+        tasks: {
+          type: "[#queue-tasks]readonly TaskSnapshot[]",
+          required: true,
+          description: "Immutable array of active tasks and up to maxHistory settled tasks (currently sorted by registration order, though not a strict public contract).",
+        },
+      }}
+    />
+  </Tab>
+</Tabs>
+
+### QueueEventMap [#type-queue-event-map]
+
+Event names and listener signatures accepted by `queue.on(event, listener)`.
+
+<TypeTable
+  type={{
+    "task:queued": {
+      type: "[#event-task-queued](task: Readonly<TaskSnapshot>) => void",
+      required: true,
+      description: "Emitted when a task is admitted to the queue.",
+    },
+    "task:start": {
+      type: "[#event-task-start](task: Readonly<TaskSnapshot>) => void",
+      required: true,
+      description: "Emitted when a task begins running.",
+    },
+    "task:fulfilled": {
+      type: "[#event-task-fulfilled](task: Readonly<TaskSnapshot>, value: unknown) => void",
+      required: true,
+      description: "Emitted when a task completes successfully.",
+    },
+    "task:rejected": {
+      type: "[#event-task-rejected](task: Readonly<TaskSnapshot>, error: unknown) => void",
+      required: true,
+      description: "Emitted when a task fails with an error.",
+    },
+    "task:aborted": {
+      type: "[#event-task-aborted](task: Readonly<TaskSnapshot>, reason: unknown) => void",
+      required: true,
+      description: "Emitted when a task is aborted.",
+    },
+    "task:settled": {
+      type: "[#event-task-settled](task: Readonly<TaskSnapshot>) => void",
+      required: true,
+      description: "Emitted when a task reaches any terminal state (fulfilled / rejected / aborted).",
+    },
+    close: {
+      type: "[#event-close]() => void",
+      required: true,
+      description: "Emitted when new task admission is closed via close().",
+    },
+    idle: {
+      type: "[#event-idle]() => void",
+      required: true,
+      description: "Emitted when there are zero active tasks and zero held concurrency slots.",
+    },
+  }}
+/>
+
+## NinjaQueue Methods [#methods]
+
+| Method | Signature | Description |
+| --- | --- | --- |
+| `constructor` | `new NinjaQueue(options?: NinjaQueueOptions)` | Creates a new queue instance. |
+| `add` | `add<T>(fn: TaskFunction<T>, options?: AddTaskOptions): TaskPromise<T>` | Enqueues a task and returns a cancelable `TaskPromise<T>` (rejects with `QueueClosedError` when closed). |
+| `abort` | `abort(matcher: TaskMatcher, reason?: unknown): number` | Aborts active tasks matching `matcher` and returns the count aborted. |
+| `abortAll` | `abortAll(reason?: unknown): number` | Aborts all active tasks and returns the count aborted. |
+| `clearQueue` | `clearQueue(reason?: unknown): number` | Aborts only `"queued"` tasks and returns the count aborted. |
+| `close` | `close(): void` | Closes new task admission and emits `"close"` (existing tasks continue). |
+| `reopen` | `reopen(): void` | Reopens a closed queue to accept new tasks again (does not affect `isPaused`). |
+| `pause` | `pause(): void` | Pauses starting queued or newly added tasks. |
+| `resume` | `resume(): void` | Resumes the queue and starts available queued tasks. |
+| `setConcurrency` | `setConcurrency(concurrency: number): void` | Dynamically updates the concurrency limit. |
+| `wait` | `wait(matcher: TaskMatcher, options?: WaitOptions): NinjaPromise<WaitSummary>` | Waits for active tasks matching `matcher` at call time to settle (resolves immediately if 0 match) and returns `WaitSummary`. |
+| `waitAll` | `waitAll(options?: WaitOptions): NinjaPromise<WaitSummary>` | Waits for all active tasks at call time to settle (resolves immediately if 0 are active) and returns `WaitSummary`. |
+| `getSnapshot` | `getSnapshot(): QueueSnapshot` | Returns the current immutable queue snapshot. |
+| `subscribe` | `subscribe(listener: (snapshot: QueueSnapshot) => void): () => void` | Subscribes to snapshot changes and returns an unsubscribe function. |
+| `on` | `on<K extends keyof QueueEventMap>(event: K, listener: QueueEventMap[K]): () => void` | Subscribes to a queue event and returns an unsubscribe function. |
