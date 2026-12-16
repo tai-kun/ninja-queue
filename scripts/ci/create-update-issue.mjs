@@ -3,13 +3,13 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { issueNotice, appendOutputs } from "../lib/github-actions.mjs";
 import { isMainModule } from "../lib/main-module.mjs";
+import { ROOT } from "../lib/project-paths.mjs";
 import { formatCommand, runCommandOrThrow } from "../lib/run-command.mjs";
 
-const ROOT = resolve(import.meta.dirname, "../..");
 const ISSUE_TITLE = "依存関係の更新";
 const PATCH_NAME = "update.patch";
 const CATEGORIES = [
@@ -77,7 +77,7 @@ function buildIssueBody(options) {
 
   lines.push(
     "",
-    "この Issue はワークフローが毎回更新します。取り込むには、ローカルで `mise update` を実行して差分を確認してください。",
+    "この Issue はワークフローが毎回更新します。取り込むにはローカルで `mise update` を実行して差分を確認してください。",
   );
 
   for (const group of categorizeFiles(options.files)) {
@@ -182,8 +182,6 @@ function currentRunUrl() {
 }
 
 function writePatch(path) {
-  // 未追跡ファイルも差分に含めるため、一時的にステージします。
-  // CI の作業ツリーは破棄されるため、コミットは行いません。
   runCommand("git", ["add", "-A"]);
   writeFileSync(path, readCommand("git", ["diff", "--cached"]), "utf8");
 }

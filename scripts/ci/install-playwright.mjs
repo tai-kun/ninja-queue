@@ -56,7 +56,7 @@ function installPlaywright(targetDir, timeoutMinutes) {
   const timeout = timeoutMinutes * 60 * 1000;
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
-    console.log(`Playwright をインストールします。（試行 ${attempt}/${MAX_ATTEMPTS}）`);
+    console.log(`Playwright をインストールします（試行 ${attempt}/${MAX_ATTEMPTS}）。`);
 
     const result = spawnSync("pnpm", ["exec", "playwright", "install", "--with-deps"], {
       cwd: targetDir,
@@ -70,12 +70,12 @@ function installPlaywright(targetDir, timeoutMinutes) {
 
     if (attempt === MAX_ATTEMPTS) {
       throw new Error(
-        `Playwright のインストールに失敗しました。（試行 ${attempt}/${MAX_ATTEMPTS}）`,
+        `Playwright のインストールに失敗しました（試行 ${attempt}/${MAX_ATTEMPTS}）。`,
       );
     }
 
     console.log(
-      `Playwright のインストールに失敗したため ${RETRY_INTERVAL_SECONDS} 秒待機して再試行します。（試行 ${attempt}/${MAX_ATTEMPTS}）`,
+      `Playwright のインストールに失敗したため ${RETRY_INTERVAL_SECONDS} 秒待機して再試行します（試行 ${attempt}/${MAX_ATTEMPTS}）。`,
     );
     sleepSeconds(RETRY_INTERVAL_SECONDS);
   }

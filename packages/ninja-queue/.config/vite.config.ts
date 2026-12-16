@@ -1,18 +1,11 @@
-import { defineConfig } from "vite-plus";
+import { mergeConfig, defineConfig } from "vite-plus";
 
-export default defineConfig({
-  pack: {
-    dts: {
-      generator: "oxc",
-      sourcemap: true,
+import { packConfig } from "../../../.config/package-vite-configs.ts";
+
+export default defineConfig(
+  mergeConfig(packConfig(import.meta.dirname), {
+    pack: {
+      platform: "neutral",
     },
-    entry: ["../src/index.ts"],
-    format: ["esm"],
-    outDir: "../dist",
-    target: "es2020",
-    platform: "neutral",
-    tsconfig: "tsconfig.build.json",
-    sourcemap: true,
-    fixedExtension: false,
-  },
-});
+  }),
+);

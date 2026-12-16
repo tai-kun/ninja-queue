@@ -2,14 +2,14 @@
 minimum_release_age = "3d"
 
 [tools]
-actionlint = "1"
-gitleaks = "8"
-jq = "1"
+actionlint = "1.7.12"
+gitleaks = "8.30.1"
+jq = "1.8.2"
 node = "24.24.0"
-osv-scanner = "2"
-pnpm = "12"
-shellcheck = "0"
-zizmor = "1"
+osv-scanner = "2.7.1"
+pnpm = "12.29.0"
+shellcheck = "0.12.0"
+zizmor = "1.33.1"
 
 [tasks.build]
 description = "全パッケージをビルドします。"
@@ -28,11 +28,16 @@ description = "ドキュメントの開発サーバーを起動します。"
 run = "mise dev"
 dir = "website"
 
+[tasks."test:scripts"]
+description = "スクリプトのテストを実行します。"
+run = "node --test scripts/tests/*.test.mjs"
+
 [tasks."test:check"]
-description = "ルートのフォーマット・lint・型チェック・ワークフロー検証・シークレット検査・ライセンス監査・workspace 定義を検証します。"
+description = "ルートのフォーマット・lint・型チェック・スクリプトテスト・ワークフロー検証・シークレット検査・ライセンス監査・workspace 定義を検証します。"
 run = [
   "pnpm exec vp check",
   "pnpm exec tsc -b",
+  { task = "test:scripts" },
   "actionlint",
   "zizmor --offline --min-severity medium .github/",
   "gitleaks git --redact --no-banner",
@@ -70,7 +75,7 @@ run = [
   "pnpm exec ncu --target minor -u --cooldown 3 --workspaces",
   "pnpm update --include-github-actions",
   "pnpm install",
-  # ncu は @vitest/* だけを先行して上げられる一方、vite-plus は同梱する vitest の版を固定しているため、揃わないままではカバレッジ取得が起動しません。インストール済みの vite-plus を基準に引き戻し、2 回目の install でロックファイルへ反映します。
+  # ncu は @vitest/* だけを先に上げることがある一方、vite-plus は同梱する vitest のバージョンを固定しているため、バージョンが揃わないとカバレッジ取得が起動しません。インストール済みの vite-plus に合わせて引き戻し、2 回目の install でロックファイルへ反映します。
   "node scripts/check-vitest-consistency.mjs --fix",
   "pnpm install",
   "node scripts/update-playwright-image.mjs --fix",

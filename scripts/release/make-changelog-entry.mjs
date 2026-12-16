@@ -2,13 +2,12 @@
 
 import { spawnSync, execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { requiredEnv } from "../lib/environment.mjs";
 import { appendOutputs } from "../lib/github-actions.mjs";
 import { isMainModule } from "../lib/main-module.mjs";
-
-const ROOT = resolve(import.meta.dirname, "..", "..");
+import { ROOT } from "../lib/project-paths.mjs";
 
 function changelogHeading(count, version, firstTag) {
   if (count > 1) {

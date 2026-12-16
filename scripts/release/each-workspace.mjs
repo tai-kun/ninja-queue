@@ -8,9 +8,8 @@ import { needsPlaywright, installPlaywright } from "../ci/install-playwright.mjs
 import { endGroup, startGroup, issueNotice } from "../lib/github-actions.mjs";
 import { isMainModule } from "../lib/main-module.mjs";
 import { isPrivatePackage } from "../lib/package-data.mjs";
-import { WEBSITE_DIR, readWorkspaceEntries } from "../lib/workspace-graph.mjs";
-
-const ROOT = join(import.meta.dirname, "..", "..");
+import { ROOT, WEBSITE_DIR } from "../lib/project-paths.mjs";
+import { readWorkspaceEntries } from "../lib/workspace-graph.mjs";
 
 function hasTask(tasksJson, taskName) {
   let tasks;

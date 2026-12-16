@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
 import { readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
+import { isMainModule } from "./lib/main-module.mjs";
 import { unquote, readCatalog } from "./lib/pnpm-catalog.mjs";
+import { ROOT } from "./lib/project-paths.mjs";
 import { parseFixFlag as parseArgs } from "./lib/run-command.mjs";
 
-const ROOT = resolve(import.meta.dirname, "..");
 const VITE_PLUS_PACKAGE_PATH = join(ROOT, "node_modules", "vite-plus", "package.json");
 const VITEST_SCOPED_PACKAGE = /^@vitest\//u;
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
@@ -27,7 +28,7 @@ function findVersionMismatches(catalog, bundledVitestVersion) {
   const mismatches = [];
 
   for (const [name, version] of catalog) {
-    // @vitest/* だけを対象にします。vite-plus 自身や vite は同梱物ではないため、catalog 側が先行しても問題ありません。
+    // 対象は @vitest/* だけです。vite-plus 自身と vite は同梱物ではないため、catalog 側が先行しても問題ありません。
     if (!VITEST_SCOPED_PACKAGE.test(name) || version === bundledVitestVersion) {
       continue;
     }
@@ -157,7 +158,7 @@ function main() {
     `catalog の @vitest/* が vite-plus@${vitePlusPackage.version} 同梱の vitest@${bundledVitestVersion} と一致しません。`,
   );
   console.error(
-    "カバレッジプロバイダーの版がテストランナーとずれると、vitest は警告だけでテストを実行し、信頼できないカバレッジを出力します。vite-plus は同梱する vitest の版を固定するため、@vitest/* は vite-plus と同時にしか更新できません。",
+    "カバレッジプロバイダーの版がテストランナーとずれると、vitest は警告だけを出してテストを実行し、信頼できないカバレッジを出力します。vite-plus は同梱する vitest の版を固定するため、@vitest/* は vite-plus と同時にしか更新できません。",
   );
 
   for (const { name, version, expected } of mismatches) {
@@ -169,11 +170,13 @@ function main() {
   process.exitCode = 1;
 }
 
-try {
-  main();
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
+if (isMainModule(import.meta.filename)) {
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }
 
 export { parseArgs, alignCatalogContent, findVersionMismatches, readBundledVitestVersion };

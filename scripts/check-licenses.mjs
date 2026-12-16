@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
 
 import { isMainModule } from "./lib/main-module.mjs";
-
-const ROOT = resolve(import.meta.dirname, "..");
+import { ROOT } from "./lib/project-paths.mjs";
 
 const ALLOWED_LICENSES = new Set([
   "0BSD",

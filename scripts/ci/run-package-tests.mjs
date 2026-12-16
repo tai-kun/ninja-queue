@@ -5,8 +5,8 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { isMainModule } from "../lib/main-module.mjs";
+import { ROOT } from "../lib/project-paths.mjs";
 
-const ROOT = resolve(import.meta.dirname, "../..");
 const CONFIG_TARGETS = [
   {
     command: "pnpm",

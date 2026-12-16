@@ -1,18 +1,17 @@
 #!/usr/bin/env node
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { readJsonFile } from "./lib/file-io.mjs";
+import { ROOT, WEBSITE_DIR } from "./lib/project-paths.mjs";
+import { assertRootTsconfigReferencesMatch } from "./lib/tsconfig-references.mjs";
 import { sameStringSet, parsePnpmWorkspacePackages } from "./lib/workspace-checks.mjs";
 import {
-  WEBSITE_DIR,
   readWorkspaceEntries,
   listDependencyEntries,
   normalizeWorkspaceDir,
 } from "./lib/workspace-graph.mjs";
-
-const ROOT = resolve(import.meta.dirname, "..");
 
 function readCodeWorkspacePaths() {
   const files = readdirSync(ROOT).filter((name) => name.endsWith(".code-workspace"));
@@ -126,7 +125,7 @@ function assertUniqueEntries(entries, dirs) {
   }
 
   if (!dirs.includes(WEBSITE_DIR)) {
-    throw new Error("workspaces に website が含まれていません。");
+    throw new Error(`workspaces に ${WEBSITE_DIR} が含まれていません。`);
   }
 }
 
@@ -166,6 +165,7 @@ function main() {
   assertCodeWorkspaceMatches(dirs);
   assertInternalDependencyProtocols(entries);
   assertTsconfigReferences(dirs);
+  assertRootTsconfigReferencesMatch(dirs, ROOT);
   console.log("workspace 定義は一貫しています。");
 }
 

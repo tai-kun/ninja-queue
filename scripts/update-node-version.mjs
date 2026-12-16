@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { isMainModule } from "./lib/main-module.mjs";
 import {
@@ -10,8 +10,8 @@ import {
   parseNodeRange,
   formatSupportedNodeSummary,
 } from "./lib/node-version.mjs";
+import { ROOT } from "./lib/project-paths.mjs";
 
-const ROOT = resolve(import.meta.dirname, "..");
 const SCHEDULE_URL = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json";
 const DIST_INDEX_URL = "https://nodejs.org/dist/index.json";
 const FETCH_TIMEOUT_MS = 15_000;
@@ -22,7 +22,7 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const USAGE = `使い方: node scripts/update-node-version.mjs [オプション]
 
 Node.js 公式のリリーススケジュール（schedule.json）とリリース一覧（index.json）を参照し、
-EOL 対応およびセキュリティーパッチの適用状況を検証・更新します。
+EOL 対応とセキュリティーパッチの適用状況を検証・更新します。
 
 オプション:
   --fix                     .config/mise.toml・package.json・README.md を更新します
@@ -200,7 +200,7 @@ function findNextFutureLtsMajor(schedule, highestSupportedMajor) {
     return Math.min(...scheduledNext);
   }
 
-  // Node.js 27 以降は年 1 回のメジャーリリースがすべて LTS 対象になるため +1 とする
+  // Node.js 27 以降は年 1 回のメジャーリリースがすべて LTS 対象になるため、次のメジャー版は +1 です。
   return highestSupportedMajor + 1;
 }
 
@@ -518,7 +518,7 @@ async function fetchJson(url) {
 function collectPackageJsonPaths(root) {
   const paths = [];
 
-  for (const base of ["packages"]) {
+  for (const base of ["packages", join("scripts", "templates")]) {
     const dir = join(root, base);
 
     if (!existsSync(dir)) {

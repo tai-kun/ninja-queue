@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { isMainModule } from "./lib/main-module.mjs";
 import { readCatalogVersion } from "./lib/pnpm-catalog.mjs";
+import { ROOT } from "./lib/project-paths.mjs";
 import { parseFixFlag as parseArgs } from "./lib/run-command.mjs";
-
-const ROOT = resolve(import.meta.dirname, "..");
 
 function readCatalogPlaywrightVersion(root) {
   const path = join(root, "pnpm-workspace.yaml");

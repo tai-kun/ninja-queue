@@ -1,14 +1,12 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
 
 import { appendOutputs } from "../lib/github-actions.mjs";
 import { isMainModule } from "../lib/main-module.mjs";
 import { isPrivatePackage } from "../lib/package-data.mjs";
+import { ROOT } from "../lib/project-paths.mjs";
 import { readWorkspaceEntries } from "../lib/workspace-graph.mjs";
-
-const ROOT = resolve(import.meta.dirname, "../..");
 
 function buildReleaseMessage(options) {
   const { count, names, version, firstTag, nonPrivateCount } = options;

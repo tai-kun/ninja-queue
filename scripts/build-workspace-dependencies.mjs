@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 
-import { resolve } from "node:path";
-
+import { ROOT } from "./lib/project-paths.mjs";
 import { readWorkspaceEntries, collectTransitiveDependencies } from "./lib/workspace-graph.mjs";
-
-const ROOT = resolve(import.meta.dirname, "..");
 
 function printHelp() {
   console.log(`使い方: node scripts/build-workspace-dependencies.mjs <target-directory>

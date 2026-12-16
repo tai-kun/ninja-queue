@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { isMainModule } from "../lib/main-module.mjs";
 import { isPrivatePackage } from "../lib/package-data.mjs";
+import { ROOT } from "../lib/project-paths.mjs";
 import { readWorkspaceEntries, normalizeWorkspaceDir } from "../lib/workspace-graph.mjs";
-
-const ROOT = resolve(import.meta.dirname, "../..");
 
 function parseTargetDirectories(rawEnv, cliArgs = []) {
   if (cliArgs.length > 0) {

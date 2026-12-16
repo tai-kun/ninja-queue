@@ -1,14 +1,12 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
 
 import { issueNotice, appendOutputs } from "../lib/github-actions.mjs";
 import { isMainModule } from "../lib/main-module.mjs";
+import { ROOT } from "../lib/project-paths.mjs";
 import { parseReleaseList } from "../lib/release-list.mjs";
 import { readCommandOutput, runCommandOrThrow } from "../lib/run-command.mjs";
-
-const ROOT = resolve(import.meta.dirname, "../..");
 
 function commitFilePaths(listText) {
   const paths = ["CHANGELOG.md", "pnpm-lock.yaml"];

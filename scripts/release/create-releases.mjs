@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { releaseCount } from "../lib/environment.mjs";
 import { isMainModule } from "../lib/main-module.mjs";
+import { ROOT } from "../lib/project-paths.mjs";
 import { parseReleaseList } from "../lib/release-list.mjs";
 import { runCommandOrThrow } from "../lib/run-command.mjs";
-
-const ROOT = resolve(import.meta.dirname, "../..");
 
 function runGh(args) {
   runCommandOrThrow("gh", args, {

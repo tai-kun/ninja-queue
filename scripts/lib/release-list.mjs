@@ -1,8 +1,8 @@
 /**
  * @typedef {object} ReleaseEntry
- * @property {string} dir ワークスペースのディレクトリーです。
- * @property {string} name パッケージ名です。
- * @property {string} version バージョンです。
+ * @property {string} dir
+ * @property {string} name
+ * @property {string} version
  */
 
 function parseReleaseList(text) {

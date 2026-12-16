@@ -21,5 +21,5 @@ description = "ドキュメントの開発サーバーを起動します。"
 run = "pnpm exec blume dev"
 
 [tasks.update]
-description = "個別の更新処理はありません。依存関係の更新はルートで実行します。"
-run = "echo '個別の更新処理はありません。依存関係の更新はリポジトリールートで mise update を実行してください。'"
+description = "個別の更新はありません。依存関係はルートで更新します。"
+run = "echo '個別の更新はありません。依存関係はリポジトリーのルートで mise update を実行して更新してください。'"

@@ -1,11 +1,10 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
+import { ROOT } from "../lib/project-paths.mjs";
 import { readWorkspaceEntries, collectTransitiveDependencies } from "../lib/workspace-graph.mjs";
-
-const ROOT = resolve(import.meta.dirname, "../..");
 
 function printHelp() {
   console.log(`使い方: node scripts/ci/build-dependencies.mjs <target-directory>

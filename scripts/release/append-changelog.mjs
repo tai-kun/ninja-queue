@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { requiredEnv } from "../lib/environment.mjs";
 import { isMainModule } from "../lib/main-module.mjs";
-
-const ROOT = resolve(import.meta.dirname, "..", "..");
+import { ROOT } from "../lib/project-paths.mjs";
 
 function mergeChangelog(base, entry) {
   const index = base.indexOf("\n");

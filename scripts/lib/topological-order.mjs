@@ -1,8 +1,8 @@
 /**
  * @typedef {object} WorkspaceSortInput
- * @property {string} dir ワークスペースのディレクトリーです。
- * @property {string} name パッケージ名です。
- * @property {Set<string>} dependencyNames package.json に書かれた依存パッケージ名です。
+ * @property {string} dir
+ * @property {string} name
+ * @property {Set<string>} dependencyNames
  */
 
 function compareNames(a, b) {
@@ -18,11 +18,9 @@ function compareNames(a, b) {
 }
 
 /**
- * ワークスペースを依存先が先になるトポロジカル順に並べ替えます。
- * 同順位はディレクトリー名の昇順で安定させます。
- * @param {WorkspaceSortInput[]} packages 並べ替えるワークスペースです。
- * @returns {string[]} ディレクトリー名の順序です。
- * @throws {Error} 循環依存がある場合に投げます。
+ * @param {WorkspaceSortInput[]} packages
+ * @returns {string[]}
+ * @throws {Error}
  */
 function topologicalOrder(packages) {
   const dirByName = new Map(packages.map((pkg) => [pkg.name, pkg.dir]));
@@ -51,7 +49,6 @@ function topologicalOrder(packages) {
     }
   }
 
-  // 結果を安定させるため、Kahn のアルゴリズムに名前順のタイブレークを加えます。
   let ready = [...indegree]
     .flatMap(([dir, count]) => (count === 0 ? [dir] : []))
     .toSorted(compareNames);

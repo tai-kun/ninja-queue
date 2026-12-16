@@ -2,12 +2,11 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 
 import { isMainModule } from "../lib/main-module.mjs";
+import { ROOT } from "../lib/project-paths.mjs";
 import { parseReleaseList } from "../lib/release-list.mjs";
-
-const ROOT = resolve(import.meta.dirname, "..", "..");
 
 function main() {
   const list = process.env.LIST;

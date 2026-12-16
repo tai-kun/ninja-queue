@@ -14,7 +14,7 @@ function printHelp() {
 
 オプション:
   --fix         順序が変わる場合に package.json を書き換えます。
-                指定しない場合は検証のみを行い、不一致時に終了コード 1 を返します。
+                指定しない場合は検証だけを行い、不一致時は終了コード 1 を返します。
   --root <dir>  package.json のあるリポジトリーのルートです（既定値: カレントディレクトリー）。
   -h, --help    このヘルプを表示します。`);
 }
@@ -54,7 +54,6 @@ async function expandPattern(root, pattern) {
     return [pattern];
   }
 
-  // `packages/*` のように 1 階層のパス要素内の `*` に対応します。
   const segments = pattern.split("/");
   const starIndex = segments.findIndex((s) => s.includes("*"));
   const baseDir = path.join(root, ...segments.slice(0, starIndex));
@@ -91,7 +90,7 @@ async function expandPattern(root, pattern) {
       await fs.access(path.join(root, dir, "package.json"));
       confirmed.push(dir);
     } catch {
-      // パッケージのディレクトリーではないため対象外にします。
+      continue;
     }
   }
 
@@ -109,7 +108,6 @@ async function main() {
 
   const original = [...rootPkg.workspaces];
 
-  // 配列の書式を保てるよう元の要素を覚えつつ、glob を含む workspace は実ディレクトリーに展開します。
   const dirs = [];
 
   for (const pattern of original) {
@@ -170,7 +168,6 @@ async function main() {
   const passthrough = original.filter((dir) => !sortedSet.has(dir));
   const next = [...sorted, ...passthrough];
 
-  // `original` は glob を含むことがあり `next` は実ディレクトリーですが、glob を使わない場合は同じ集合になるためそのまま比較できます。
   const changed = next.length !== original.length || next.some((dir, i) => dir !== original[i]);
 
   if (!changed) {
