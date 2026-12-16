@@ -45,7 +45,7 @@
   "dependencies": {
     "i18n-error-base": "0.0.8",
     "ninja-promise": "0.0.5",
-    "valibot": "1.6.0"
+    "valibot": ">=0.28.0 <2.0.0"
   },
   "devDependencies": {
     "@vitest/browser-playwright": "catalog:",
