@@ -45,7 +45,8 @@ type TaskRecord = {
   status: TaskStatus;
   invoked: boolean;
   slotHeld: boolean;
-  snapshot: TaskSnapshot;
+  snapshot: TaskSnapshot | undefined;
+  heapIndex: number;
   startedAt: number | undefined;
   finishedAt: number | undefined;
   abortRequested: boolean;
@@ -93,6 +94,14 @@ function isRegExp(value: TaskMatcher): value is RegExp {
 
 function isSignalAborted(signal: AbortSignal | undefined): boolean {
   return signal?.aborted === true;
+}
+
+function precedesInQueue(a: TaskRecord, b: TaskRecord): boolean {
+  if (a.priority !== b.priority) {
+    return a.priority > b.priority;
+  }
+
+  return a.seq < b.seq;
 }
 
 function assertMatcher(matcher: TaskMatcher): void {
@@ -215,7 +224,8 @@ function swallowRejection(promise: Promise<unknown>): void {
 
 /** [Document](https://tai-kun.github.io/ninja-queue/guides/#architecture-overview) */
 export class NinjaQueue {
-  #active: TaskRecord[] = [];
+  #active: Map<string, TaskRecord> = new Map();
+  #activeByName: Map<string, Set<TaskRecord>> = new Map();
   #closed = false;
   #concurrency: number;
   #defaultConflictPolicy: ConflictPolicy;
@@ -223,14 +233,19 @@ export class NinjaQueue {
   #eventListeners: Map<keyof QueueEventMap, Set<(...args: never[]) => void>> = new Map();
   #heldSlots = 0;
   #history: HistoryEntry[] = [];
+  #historyCompletion: HistoryEntry[] = [];
+  #historyCompletionStart = 0;
+  #historyStart = 0;
   #idle = true;
-  #lastPublished: QueueSnapshot | undefined = undefined;
   #maxHistory: number;
   #paused: boolean;
   #publishPending = false;
+  #publishedRevision: number | undefined = undefined;
   #publishing = false;
   #pumping = false;
   #pumpSuspensions = 0;
+  #queuedHeap: TaskRecord[] = [];
+  #revision = 0;
   #snapshot: QueueSnapshot | undefined;
   #subscribers: Set<(snapshot: QueueSnapshot) => void> = new Set();
   #waiters: Set<Waiter> = new Set();
@@ -266,15 +281,31 @@ export class NinjaQueue {
     const abortReason = reason === undefined ? new TaskAbortedError() : reason;
     let count = 0;
 
+    let candidates: TaskRecord[];
+    const isStringMatcher = typeof normalizedMatcher === "string";
+
+    if (isStringMatcher) {
+      const named = this.#activeByName.get(normalizedMatcher);
+      candidates = named === undefined ? [] : [...named];
+    } else {
+      candidates = [...this.#active.values()];
+    }
+
     this.#suspendPump();
 
     try {
-      for (const record of this.#active.slice()) {
+      for (const record of candidates) {
         if (record.status !== "queued" && record.status !== "running") {
           continue;
         }
-        if (!this.#matches(normalizedMatcher, record.snapshot)) {
-          continue;
+        if (!isStringMatcher) {
+          if (typeof normalizedMatcher === "function") {
+            if (!normalizedMatcher(record.snapshot ?? this.#getTaskSnapshot(record))) {
+              continue;
+            }
+          } else if (!this.#matchesRegExp(normalizedMatcher, record.name)) {
+            continue;
+          }
         }
         if (this.#abortTask(record, abortReason)) {
           count += 1;
@@ -289,7 +320,25 @@ export class NinjaQueue {
 
   /** [Document](https://tai-kun.github.io/ninja-queue/guides/cancellation-and-timeouts/#bulk-abort-and-clear) */
   public abortAll(reason?: unknown): number {
-    return this.abort(() => true, reason);
+    const abortReason = reason === undefined ? new TaskAbortedError() : reason;
+    let count = 0;
+
+    this.#suspendPump();
+
+    try {
+      for (const record of Array.from(this.#active.values())) {
+        if (record.status !== "queued" && record.status !== "running") {
+          continue;
+        }
+        if (this.#abortTask(record, abortReason)) {
+          count += 1;
+        }
+      }
+    } finally {
+      this.#resumePump();
+    }
+
+    return count;
   }
 
   /** [Document](https://tai-kun.github.io/ninja-queue/guides/errors-and-api/#methods) */
@@ -320,13 +369,15 @@ export class NinjaQueue {
 
     try {
       if (name !== undefined && policy !== "allow") {
-        const conflicts = this.#active.filter((record) => record.name === name);
+        if (policy === "ignore") {
+          const conflicts = this.#activeByName.get(name);
 
-        if (policy === "ignore" && conflicts.length > 0) {
-          return attachCancel(
-            NinjaPromise.reject<T>(new TaskIgnoredError({ taskName: name })),
-            noop,
-          );
+          if (conflicts !== undefined && conflicts.size > 0) {
+            return attachCancel(
+              NinjaPromise.reject<T>(new TaskIgnoredError({ taskName: name })),
+              noop,
+            );
+          }
         }
         if (policy === "replace") {
           const reason = new TaskAbortedError();
@@ -335,15 +386,15 @@ export class NinjaQueue {
           pumpSuspended = true;
 
           for (let pass = 0; pass < MAX_REPLACE_ABORT_PASSES; pass += 1) {
-            const activeConflicts = this.#active.filter((record) => record.name === name);
+            const activeConflicts = this.#activeByName.get(name);
 
-            if (activeConflicts.length === 0) {
+            if (activeConflicts === undefined || activeConflicts.size === 0) {
               break;
             }
 
             let aborted = 0;
 
-            for (const record of activeConflicts) {
+            for (const record of Array.from(activeConflicts)) {
               if (this.#abortTask(record, reason)) {
                 aborted += 1;
               }
@@ -367,15 +418,6 @@ export class NinjaQueue {
       const id = `task-${seq}`;
       const createdAt = Date.now();
       const controller = new AbortController();
-      const snapshot = createTaskSnapshot(
-        id,
-        name,
-        "queued",
-        priority,
-        createdAt,
-        undefined,
-        undefined,
-      );
       const record: TaskRecord = {
         fn,
         id,
@@ -394,8 +436,9 @@ export class NinjaQueue {
         },
         priority,
         slotHeld: false,
-        snapshot,
+        snapshot: undefined,
         createdAt,
+        heapIndex: -1,
         startedAt: undefined,
         timeoutMs: timeoutMs ?? this.#defaultTimeoutMs,
         controller,
@@ -419,10 +462,12 @@ export class NinjaQueue {
         this.#abortTask(record, reason === undefined ? new TaskAbortedError() : reason);
       });
 
-      this.#active.push(record);
+      this.#trackActive(record);
       this.#idle = false;
       this.#invalidate();
-      this.#emit("task:queued", snapshot);
+      if (this.#hasEventListeners("task:queued")) {
+        this.#emit("task:queued", this.#getTaskSnapshot(record));
+      }
       this.#publish();
       this.#pump();
 
@@ -442,7 +487,7 @@ export class NinjaQueue {
     this.#suspendPump();
 
     try {
-      for (const record of this.#active.slice()) {
+      for (const record of Array.from(this.#active.values())) {
         if (record.status !== "queued") {
           continue;
         }
@@ -554,89 +599,13 @@ export class NinjaQueue {
   /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#wait-and-wait-all) */
   public wait(matcher: TaskMatcher, options: WaitOptions = {}): NinjaPromise<WaitSummary> {
     assertMatcher(matcher);
-    const normalizedMatcher = normalizeMatcher(matcher);
-    const { signal } = options;
 
-    if (signal?.aborted === true) {
-      return NinjaPromise.reject<WaitSummary>(signal.reason);
-    }
-
-    const { reject, promise, resolve } = NinjaPromise.withResolvers<WaitSummary>();
-    const pendingIds = new Set<string>();
-    const waiter: Waiter = {
-      done: false,
-      total: 0,
-      reject,
-      aborted: 0,
-      resolve,
-      rejected: 0,
-      fulfilled: 0,
-      pendingIds,
-      detachSignal: undefined,
-    };
-
-    if (signal !== undefined) {
-      const onAbort = (): void => {
-        this.#rejectWaiter(waiter, signal.reason);
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      waiter.detachSignal = (): void => {
-        signal.removeEventListener("abort", onAbort);
-      };
-    }
-
-    const candidates = this.#active.map((record) => ({
-      record,
-      snapshot: record.snapshot,
-    }));
-    const matched: TaskRecord[] = [];
-
-    try {
-      for (const candidate of candidates) {
-        if (waiter.done) {
-          break;
-        }
-        if (this.#matches(normalizedMatcher, candidate.snapshot)) {
-          matched.push(candidate.record);
-        }
-      }
-    } catch (error) {
-      if (waiter.done) {
-        return promise;
-      }
-
-      waiter.done = true;
-      waiter.detachSignal?.();
-      waiter.detachSignal = undefined;
-      throw error;
-    }
-
-    if (waiter.done) {
-      return promise;
-    }
-
-    for (const record of matched) {
-      this.#recordWaiterMatch(waiter, record);
-    }
-
-    if (waiter.total === 0) {
-      waiter.done = true;
-      waiter.detachSignal?.();
-      waiter.detachSignal = undefined;
-      waiter.resolve(createWaitSummary(waiter));
-
-      return promise;
-    }
-
-    this.#waiters.add(waiter);
-    this.#evaluateWaiter(waiter);
-
-    return promise;
+    return this.#wait(normalizeMatcher(matcher), options, false);
   }
 
   /** [Document](https://tai-kun.github.io/ninja-queue/guides/waiting-and-events/#wait-and-wait-all) */
   public waitAll(options: WaitOptions = {}): NinjaPromise<WaitSummary> {
-    return this.wait(() => true, options);
+    return this.#wait(() => true, options, true);
   }
 
   #abortTask(record: TaskRecord, reason: unknown): boolean {
@@ -658,12 +627,28 @@ export class NinjaQueue {
       return;
     }
 
-    this.#history.push({
+    const entry: HistoryEntry = {
       seq: record.seq,
-      snapshot: record.snapshot,
-    });
-    if (this.#history.length > this.#maxHistory) {
-      this.#history.shift();
+      snapshot: this.#getTaskSnapshot(record),
+    };
+
+    this.#insertHistory(entry);
+    this.#historyCompletion.push(entry);
+
+    if (this.#historyCompletion.length - this.#historyCompletionStart > this.#maxHistory) {
+      const evicted = this.#historyCompletion[this.#historyCompletionStart];
+
+      this.#historyCompletionStart += 1;
+      if (evicted !== undefined) {
+        this.#removeHistory(evicted);
+      }
+      if (
+        this.#historyCompletionStart >= 1024 &&
+        this.#historyCompletionStart * 2 >= this.#historyCompletion.length
+      ) {
+        this.#historyCompletion = this.#historyCompletion.slice(this.#historyCompletionStart);
+        this.#historyCompletionStart = 0;
+      }
     }
   }
 
@@ -689,21 +674,59 @@ export class NinjaQueue {
   }
 
   #buildSnapshot(): QueueSnapshot {
-    const entries: HistoryEntry[] = this.#active.map((record) => ({
-      seq: record.seq,
-      snapshot: record.snapshot,
-    }));
+    const active = this.#active;
+    const history = this.#history;
+    const historyStart = this.#historyStart;
+    const tasks = new Array<TaskSnapshot>(active.size + history.length - historyStart);
+    let taskIndex = 0;
+    let queuedCount = 0;
 
-    entries.push(...this.#history);
-    entries.sort((a, b) => a.seq - b.seq);
+    if (historyStart === history.length) {
+      for (const record of active.values()) {
+        tasks[taskIndex] = record.snapshot ?? this.#getTaskSnapshot(record);
+        taskIndex += 1;
+        if (record.status === "queued") {
+          queuedCount += 1;
+        }
+      }
+    } else {
+      let historyIndex = historyStart;
+
+      for (const record of active.values()) {
+        let entry = history[historyIndex];
+
+        while (entry !== undefined && entry.seq < record.seq) {
+          tasks[taskIndex] = entry.snapshot;
+          taskIndex += 1;
+          historyIndex += 1;
+          entry = history[historyIndex];
+        }
+
+        tasks[taskIndex] = record.snapshot ?? this.#getTaskSnapshot(record);
+        taskIndex += 1;
+        if (record.status === "queued") {
+          queuedCount += 1;
+        }
+      }
+
+      while (historyIndex < history.length) {
+        const entry = history[historyIndex];
+
+        if (entry !== undefined) {
+          tasks[taskIndex] = entry.snapshot;
+          taskIndex += 1;
+        }
+        historyIndex += 1;
+      }
+    }
 
     const snapshot: QueueSnapshot = {
-      tasks: Object.freeze(entries.map((entry) => entry.snapshot)),
+      tasks: Object.freeze(tasks),
       isIdle: this.#isIdle(),
       isClosed: this.#closed,
       isPaused: this.#paused,
       concurrency: this.#concurrency,
-      queuedCount: this.#active.filter((record) => record.status === "queued").length,
+      queuedCount,
       runningCount: this.#heldSlots,
     };
 
@@ -711,7 +734,22 @@ export class NinjaQueue {
   }
 
   #checkWaiters(): void {
-    for (const waiter of new Set(this.#waiters)) {
+    const waiters = this.#waiters;
+
+    if (waiters.size === 0) {
+      return;
+    }
+    if (waiters.size === 1) {
+      const [waiter] = waiters;
+
+      if (waiter !== undefined) {
+        this.#evaluateWaiter(waiter);
+      }
+
+      return;
+    }
+
+    for (const waiter of Array.from(waiters)) {
       this.#evaluateWaiter(waiter);
     }
   }
@@ -730,11 +768,26 @@ export class NinjaQueue {
   #emit<K extends keyof QueueEventMap>(event: K, ...args: Parameters<QueueEventMap[K]>): void {
     const listeners = this.#eventListeners.get(event);
 
-    if (listeners === undefined) {
+    if (listeners === undefined || listeners.size === 0) {
       return;
     }
 
-    for (const listener of new Set(listeners)) {
+    if (listeners.size === 1) {
+      const listener = listeners.values().next().value;
+
+      if (listener !== undefined) {
+        try {
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- on() の型でイベント名と引数の対応を保証しています。
+          (listener as (...args: Parameters<QueueEventMap[K]>) => void)(...args);
+        } catch {
+          return;
+        }
+      }
+
+      return;
+    }
+
+    for (const listener of Array.from(listeners)) {
       try {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- on() の型でイベント名と引数の対応を保証しています。
         (listener as (...args: Parameters<QueueEventMap[K]>) => void)(...args);
@@ -778,21 +831,13 @@ export class NinjaQueue {
 
     record.status = "aborted";
     record.finishedAt = Date.now();
+    record.snapshot = undefined;
     this.#removeActive(record);
 
     if (wasRunning && !record.invoked) {
       this.#releaseSlot(record);
     }
 
-    record.snapshot = createTaskSnapshot(
-      record.id,
-      record.name,
-      "aborted",
-      record.priority,
-      record.createdAt,
-      record.startedAt,
-      record.finishedAt,
-    );
     this.#addHistory(record);
     this.#disposeTask(record);
     this.#invalidate();
@@ -800,58 +845,130 @@ export class NinjaQueue {
     if (!record.controller.signal.aborted) {
       record.controller.abort(reason);
     }
-    this.#emit("task:aborted", record.snapshot, reason);
-    this.#emit("task:settled", record.snapshot);
+    if (this.#hasEventListeners("task:aborted")) {
+      this.#emit("task:aborted", this.#getTaskSnapshot(record), reason);
+    }
+    if (this.#hasEventListeners("task:settled")) {
+      this.#emit("task:settled", this.#getTaskSnapshot(record));
+    }
     this.#publish();
     this.#updateWaiters(record);
     this.#pump();
   }
 
+  #getTaskSnapshot(record: TaskRecord): TaskSnapshot {
+    if (record.snapshot === undefined) {
+      record.snapshot = createTaskSnapshot(
+        record.id,
+        record.name,
+        record.status,
+        record.priority,
+        record.createdAt,
+        record.startedAt,
+        record.finishedAt,
+      );
+    }
+
+    return record.snapshot;
+  }
+
+  #hasEventListeners(event: keyof QueueEventMap): boolean {
+    const listeners = this.#eventListeners.get(event);
+
+    return listeners !== undefined && listeners.size > 0;
+  }
+
+  #insertHistory(entry: HistoryEntry): void {
+    const history = this.#history;
+    const start = this.#historyStart;
+    const length = history.length;
+
+    if (length === start) {
+      if (start > 0) {
+        history.length = 0;
+        this.#historyStart = 0;
+      }
+      history.push(entry);
+
+      return;
+    }
+
+    const last = history[length - 1];
+
+    if (last === undefined || last.seq < entry.seq) {
+      history.push(entry);
+
+      return;
+    }
+
+    let low = start;
+    let high = length;
+
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const midEntry = history[mid];
+
+      if (midEntry !== undefined && midEntry.seq < entry.seq) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+
+    if (low === start && start > 0) {
+      this.#historyStart = start - 1;
+      history[start - 1] = entry;
+
+      return;
+    }
+
+    history.splice(low, 0, entry);
+  }
+
   #invalidate(): void {
     this.#snapshot = undefined;
+    this.#revision += 1;
   }
 
   #isIdle(): boolean {
-    return this.#active.length === 0 && this.#heldSlots === 0;
+    return this.#active.size === 0 && this.#heldSlots === 0;
   }
 
-  #matches(matcher: TaskMatcher, snapshot: TaskSnapshot): boolean {
-    if (typeof matcher === "string") {
-      return snapshot.name === matcher;
-    }
-    if (typeof matcher === "function") {
-      return matcher(snapshot);
-    }
-    if (snapshot.name === undefined) {
+  #matchesRegExp(matcher: RegExp, name: string | undefined): boolean {
+    if (name === undefined) {
       return false;
     }
 
     matcher.lastIndex = 0;
 
-    return matcher.test(snapshot.name);
+    return matcher.test(name);
   }
 
   #nextQueued(): TaskRecord | undefined {
-    let next: TaskRecord | undefined;
-
-    for (const record of this.#active) {
-      if (record.status !== "queued") {
-        continue;
-      }
-      if (
-        next === undefined ||
-        record.priority > next.priority ||
-        (record.priority === next.priority && record.seq < next.seq)
-      ) {
-        next = record;
-      }
-    }
-
-    return next;
+    return this.#queuedHeap[0];
   }
 
   #notify(snapshot: QueueSnapshot): boolean {
-    for (const listener of new Set(this.#subscribers)) {
+    const subscribers = this.#subscribers;
+
+    if (subscribers.size === 0) {
+      return false;
+    }
+    if (subscribers.size === 1) {
+      const [listener] = subscribers;
+
+      if (listener !== undefined) {
+        try {
+          listener(snapshot);
+        } catch {
+          return this.#publishPending;
+        }
+      }
+
+      return this.#publishPending;
+    }
+
+    for (const listener of Array.from(subscribers)) {
       try {
         listener(snapshot);
       } catch {
@@ -868,7 +985,26 @@ export class NinjaQueue {
   }
 
   #notifyFinal(snapshot: QueueSnapshot): void {
-    for (const listener of new Set(this.#subscribers)) {
+    const subscribers = this.#subscribers;
+
+    if (subscribers.size === 0) {
+      return;
+    }
+    if (subscribers.size === 1) {
+      const [listener] = subscribers;
+
+      if (listener !== undefined) {
+        try {
+          listener(snapshot);
+        } catch {
+          return;
+        }
+      }
+
+      return;
+    }
+
+    for (const listener of Array.from(subscribers)) {
       try {
         listener(snapshot);
       } catch {
@@ -884,9 +1020,14 @@ export class NinjaQueue {
       return;
     }
 
-    const snapshot = this.getSnapshot();
+    if (this.#publishedRevision === this.#revision) {
+      return;
+    }
 
-    if (snapshot === this.#lastPublished) {
+    if (this.#subscribers.size === 0) {
+      this.#publishedRevision = this.#revision;
+      this.#emitIdleIfNeeded();
+
       return;
     }
 
@@ -897,11 +1038,12 @@ export class NinjaQueue {
 
       for (let pass = 0; pass < MAX_PUBLISH_PASSES; pass += 1) {
         this.#publishPending = false;
+        const currentRevision = this.#revision;
         const current = this.getSnapshot();
 
         pending = this.#notify(current);
         if (!pending) {
-          this.#lastPublished = current;
+          this.#publishedRevision = currentRevision;
           break;
         }
       }
@@ -912,7 +1054,7 @@ export class NinjaQueue {
 
         this.#notifyFinal(current);
         this.#publishPending = false;
-        this.#lastPublished = undefined;
+        this.#publishedRevision = undefined;
       }
     } finally {
       this.#publishing = false;
@@ -941,6 +1083,14 @@ export class NinjaQueue {
     } finally {
       this.#pumping = false;
     }
+  }
+
+  #pushQueued(record: TaskRecord): void {
+    const heap = this.#queuedHeap;
+
+    record.heapIndex = heap.length;
+    heap.push(record);
+    this.#siftUp(heap.length - 1);
   }
 
   #recordWaiterMatch(waiter: Waiter, record: TaskRecord): void {
@@ -983,10 +1133,106 @@ export class NinjaQueue {
   }
 
   #removeActive(record: TaskRecord): void {
-    const index = this.#active.indexOf(record);
+    if (!this.#active.delete(record.id)) {
+      return;
+    }
 
-    if (index !== -1) {
-      this.#active.splice(index, 1);
+    const name = record.name;
+
+    if (name !== undefined) {
+      const named = this.#activeByName.get(name);
+
+      if (named !== undefined) {
+        named.delete(record);
+        if (named.size === 0) {
+          this.#activeByName.delete(name);
+        }
+      }
+    }
+
+    this.#removeFromHeap(record);
+  }
+
+  #removeFromHeap(record: TaskRecord): void {
+    const index = record.heapIndex;
+
+    if (index === -1) {
+      return;
+    }
+
+    const heap = this.#queuedHeap;
+    const last = heap.pop();
+
+    record.heapIndex = -1;
+
+    if (last === undefined || last === record) {
+      return;
+    }
+
+    heap[index] = last;
+    last.heapIndex = index;
+
+    if (index > 0) {
+      const parentIndex = (index - 1) >> 1;
+      const parent = heap[parentIndex];
+
+      if (parent !== undefined && precedesInQueue(last, parent)) {
+        this.#siftUp(index);
+
+        return;
+      }
+    }
+
+    this.#siftDown(index);
+  }
+
+  #removeHistory(entry: HistoryEntry): void {
+    const history = this.#history;
+    const start = this.#historyStart;
+    const length = history.length;
+
+    if (start >= length) {
+      return;
+    }
+
+    if (history[start] === entry) {
+      this.#historyStart = start + 1;
+      if (this.#historyStart === length) {
+        history.length = 0;
+        this.#historyStart = 0;
+      } else if (this.#historyStart >= 1024 && this.#historyStart * 2 >= length) {
+        this.#history = history.slice(this.#historyStart);
+        this.#historyStart = 0;
+      }
+
+      return;
+    }
+
+    if (history[length - 1] === entry) {
+      history.pop();
+
+      return;
+    }
+
+    let low = start;
+    let high = length - 1;
+
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const midEntry = history[mid];
+
+      if (midEntry === undefined) {
+        return;
+      }
+      if (midEntry.seq < entry.seq) {
+        low = mid + 1;
+      } else if (midEntry.seq > entry.seq) {
+        high = mid - 1;
+      } else {
+        history.splice(mid, 1);
+
+        return;
+      }
     }
   }
 
@@ -1017,32 +1263,107 @@ export class NinjaQueue {
     this.#releaseSlot(record);
     record.status = outcome;
     record.finishedAt = Date.now();
+    record.snapshot = undefined;
     this.#removeActive(record);
-    record.snapshot = createTaskSnapshot(
-      record.id,
-      record.name,
-      outcome,
-      record.priority,
-      record.createdAt,
-      record.startedAt,
-      record.finishedAt,
-    );
     this.#addHistory(record);
     this.#disposeTask(record);
     this.#invalidate();
 
     if (outcome === "fulfilled") {
       record.resolve(value);
-      this.#emit("task:fulfilled", record.snapshot, value);
+      if (this.#hasEventListeners("task:fulfilled")) {
+        this.#emit("task:fulfilled", this.#getTaskSnapshot(record), value);
+      }
     } else {
       record.reject(value);
-      this.#emit("task:rejected", record.snapshot, value);
+      if (this.#hasEventListeners("task:rejected")) {
+        this.#emit("task:rejected", this.#getTaskSnapshot(record), value);
+      }
     }
 
-    this.#emit("task:settled", record.snapshot);
+    if (this.#hasEventListeners("task:settled")) {
+      this.#emit("task:settled", this.#getTaskSnapshot(record));
+    }
     this.#publish();
     this.#updateWaiters(record);
     this.#pump();
+  }
+
+  #siftDown(index: number): void {
+    const heap = this.#queuedHeap;
+    const record = heap[index];
+
+    if (record === undefined) {
+      return;
+    }
+
+    const length = heap.length;
+    let currentIndex = index;
+
+    for (;;) {
+      const leftIndex = currentIndex * 2 + 1;
+
+      if (leftIndex >= length) {
+        break;
+      }
+
+      const left = heap[leftIndex];
+
+      if (left === undefined) {
+        break;
+      }
+
+      let bestIndex = leftIndex;
+      let best = left;
+      const rightIndex = leftIndex + 1;
+
+      if (rightIndex < length) {
+        const right = heap[rightIndex];
+
+        if (right !== undefined && precedesInQueue(right, left)) {
+          bestIndex = rightIndex;
+          best = right;
+        }
+      }
+
+      if (!precedesInQueue(best, record)) {
+        break;
+      }
+
+      heap[currentIndex] = best;
+      best.heapIndex = currentIndex;
+      currentIndex = bestIndex;
+    }
+
+    heap[currentIndex] = record;
+    record.heapIndex = currentIndex;
+  }
+
+  #siftUp(index: number): void {
+    const heap = this.#queuedHeap;
+    const record = heap[index];
+
+    if (record === undefined) {
+      return;
+    }
+
+    let currentIndex = index;
+
+    while (currentIndex > 0) {
+      const parentIndex = (currentIndex - 1) >> 1;
+      const parent = heap[parentIndex];
+
+      if (parent === undefined || !precedesInQueue(record, parent)) {
+        break;
+      }
+
+      heap[currentIndex] = parent;
+      parent.heapIndex = currentIndex;
+      currentIndex = parentIndex;
+    }
+
+    heap[currentIndex] = record;
+    record.heapIndex = currentIndex;
   }
 
   #startTask(record: TaskRecord): void {
@@ -1055,19 +1376,12 @@ export class NinjaQueue {
       return;
     }
 
+    this.#removeFromHeap(record);
     record.status = "running";
     record.startedAt = Date.now();
     record.slotHeld = true;
     this.#heldSlots += 1;
-    record.snapshot = createTaskSnapshot(
-      record.id,
-      record.name,
-      "running",
-      record.priority,
-      record.createdAt,
-      record.startedAt,
-      undefined,
-    );
+    record.snapshot = undefined;
     this.#invalidate();
 
     const timeoutMs = record.timeoutMs;
@@ -1076,7 +1390,9 @@ export class NinjaQueue {
       this.#armTimeout(record, timeoutMs, timeoutMs);
     }
 
-    this.#emit("task:start", record.snapshot);
+    if (this.#hasEventListeners("task:start")) {
+      this.#emit("task:start", this.#getTaskSnapshot(record));
+    }
     this.#publish();
 
     if (record.status !== "running") {
@@ -1121,7 +1437,30 @@ export class NinjaQueue {
     this.#pumpSuspensions += 1;
   }
 
+  #trackActive(record: TaskRecord): void {
+    this.#active.set(record.id, record);
+
+    const name = record.name;
+
+    if (name !== undefined) {
+      let named = this.#activeByName.get(name);
+
+      if (named === undefined) {
+        named = new Set();
+        this.#activeByName.set(name, named);
+      }
+
+      named.add(record);
+    }
+
+    this.#pushQueued(record);
+  }
+
   #updateWaiters(record: TaskRecord): void {
+    if (this.#waiters.size === 0) {
+      return;
+    }
+
     for (const waiter of this.#waiters) {
       if (!waiter.pendingIds.delete(record.id)) {
         continue;
@@ -1136,5 +1475,122 @@ export class NinjaQueue {
     }
 
     this.#checkWaiters();
+  }
+
+  #wait(
+    normalizedMatcher: TaskMatcher,
+    options: WaitOptions,
+    matchAll: boolean,
+  ): NinjaPromise<WaitSummary> {
+    const { signal } = options;
+
+    if (signal?.aborted === true) {
+      return NinjaPromise.reject<WaitSummary>(signal.reason);
+    }
+
+    const { reject, promise, resolve } = NinjaPromise.withResolvers<WaitSummary>();
+    const pendingIds = new Set<string>();
+    const waiter: Waiter = {
+      done: false,
+      total: 0,
+      reject,
+      aborted: 0,
+      resolve,
+      rejected: 0,
+      fulfilled: 0,
+      pendingIds,
+      detachSignal: undefined,
+    };
+
+    if (signal !== undefined) {
+      const onAbort = (): void => {
+        this.#rejectWaiter(waiter, signal.reason);
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+      waiter.detachSignal = (): void => {
+        signal.removeEventListener("abort", onAbort);
+      };
+    }
+
+    if (matchAll) {
+      for (const record of this.#active.values()) {
+        this.#recordWaiterMatch(waiter, record);
+      }
+    } else {
+      const matched: TaskRecord[] = [];
+
+      if (typeof normalizedMatcher === "string") {
+        const named = this.#activeByName.get(normalizedMatcher);
+
+        if (named !== undefined) {
+          for (const record of named) {
+            if (waiter.done) {
+              break;
+            }
+            matched.push(record);
+          }
+        }
+      } else if (typeof normalizedMatcher === "function") {
+        const candidateRecords = [...this.#active.values()];
+        const candidateSnapshots = candidateRecords.map(
+          (record) => record.snapshot ?? this.#getTaskSnapshot(record),
+        );
+
+        try {
+          for (let index = 0; index < candidateRecords.length; index += 1) {
+            if (waiter.done) {
+              break;
+            }
+
+            const record = candidateRecords[index];
+            const snapshot = candidateSnapshots[index];
+
+            if (record !== undefined && snapshot !== undefined && normalizedMatcher(snapshot)) {
+              matched.push(record);
+            }
+          }
+        } catch (error) {
+          if (waiter.done) {
+            return promise;
+          }
+
+          waiter.done = true;
+          waiter.detachSignal?.();
+          waiter.detachSignal = undefined;
+          throw error;
+        }
+      } else {
+        for (const record of this.#active.values()) {
+          if (waiter.done) {
+            break;
+          }
+          if (this.#matchesRegExp(normalizedMatcher, record.name)) {
+            matched.push(record);
+          }
+        }
+      }
+
+      if (waiter.done) {
+        return promise;
+      }
+
+      for (const record of matched) {
+        this.#recordWaiterMatch(waiter, record);
+      }
+    }
+
+    if (waiter.total === 0) {
+      waiter.done = true;
+      waiter.detachSignal?.();
+      waiter.detachSignal = undefined;
+      waiter.resolve(createWaitSummary(waiter));
+
+      return promise;
+    }
+
+    this.#waiters.add(waiter);
+    this.#evaluateWaiter(waiter);
+
+    return promise;
   }
 }
