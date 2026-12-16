@@ -96,7 +96,7 @@ console.log(await newTask); // "latest-results"
 During `"replace"`, the queue suspends pumping and loops up to 100 passes to abort matching active tasks—even if event listeners or subscribers re-enqueue a task with the same name during abort notifications—before admitting the new task and resuming the pump.
 
 :::note
-If the replaced task was already running and takes time to settle asynchronously, [concurrency slot retention](/guides/cancellation-and-timeouts#slot-retention) ensures the new task waits until the old task's slot is released.
+If the replaced task was already running and takes time to settle asynchronously, [concurrency slot retention](/guides/cancellation-and-timeouts#slot-retention) keeps its slot held until the asynchronous work settles. If no concurrency slot is free, the new task waits until that slot is released; if a slot is free, the new task can start while the old task is still cleaning up.
 :::
 
 ## Defaults and Per-Task Overrides [#defaults-and-overrides]

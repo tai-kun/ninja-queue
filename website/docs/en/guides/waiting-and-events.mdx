@@ -36,7 +36,7 @@ console.log(summary);
 
 ### Matcher Exception Policy [#matcher-exceptions]
 
-When you pass a predicate function `(task: Readonly<TaskSnapshot>) => boolean` to `wait()`, it is evaluated synchronously only during the initial scan of active tasks at call time. If the predicate throws an error, the waiter cleans up its internal state and signal listener and **always propagates the error synchronously**.
+When you pass a predicate function `(task: Readonly<TaskSnapshot>) => boolean` to `wait()`, it is evaluated synchronously only during the initial scan of active tasks at call time. If the predicate throws an error, the waiter cleans up its internal state and signal listener and propagates the error synchronously. However, if `WaitOptions.signal` is aborted while the predicate is being evaluated, the wait promise rejects with `signal.reason` and the predicate error is not propagated.
 
 ## Graceful Shutdown [#graceful-shutdown]
 

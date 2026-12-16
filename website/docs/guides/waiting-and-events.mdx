@@ -36,7 +36,7 @@ console.log(summary);
 
 ### 述語関数の例外ポリシー [#matcher-exceptions]
 
-`wait()` に述語関数 `(task: Readonly<TaskSnapshot>) => boolean` を渡した場合、判定は呼び出し時の初期スキャンでのみ同期的に実行されます。述語関数が例外を投げた場合は、内部の待機状態とシグナルリスナーをクリーンアップしたうえで、**その例外が常に同期的に伝播します**。
+`wait()` に述語関数 `(task: Readonly<TaskSnapshot>) => boolean` を渡した場合、判定は呼び出し時の初期スキャンでのみ同期的に実行されます。述語関数が例外を投げた場合は、内部の待機状態とシグナルリスナーをクリーンアップしたうえで、同期的に例外を伝播します。ただし、述語関数の評価中に `WaitOptions.signal` が中断された場合は、待機 Promise が `signal.reason` で拒否され、述語関数の例外は伝播しません。
 
 ## グレースフルシャットダウン [#graceful-shutdown]
 
