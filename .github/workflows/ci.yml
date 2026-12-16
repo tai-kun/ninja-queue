@@ -11,7 +11,6 @@ on:
       - "LICENSE"
       - "website/docs/**/*.md"
       - "website/docs/**/*.mdx"
-      - "skills/**"
   pull_request:
     paths-ignore:
       - "README.md"
@@ -20,7 +19,6 @@ on:
       - "LICENSE"
       - "website/docs/**/*.md"
       - "website/docs/**/*.mdx"
-      - "skills/**"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

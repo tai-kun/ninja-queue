@@ -38,6 +38,7 @@ run = [
   "pnpm exec vp check",
   "pnpm exec tsc -b",
   { task = "test:scripts" },
+  "node scripts/check-skill-install.mjs",
   "actionlint",
   "zizmor --offline --min-severity medium .github/",
   "gitleaks git --redact --no-banner",
