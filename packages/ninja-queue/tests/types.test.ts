@@ -52,11 +52,11 @@ describe("公開型の契約", () => {
     });
     expectTypeOf(NinjaQueue).toBeConstructibleWith(optionsWithUndefined);
     expectTypeOf<NinjaQueueOptions>().toEqualTypeOf<{
-      autoStart?: boolean | undefined;
-      maxHistory?: number | undefined;
-      concurrency?: number | undefined;
-      defaultTimeoutMs?: number | undefined;
-      defaultConflictPolicy?: ConflictPolicy | undefined;
+      readonly autoStart?: boolean | undefined;
+      readonly maxHistory?: number | undefined;
+      readonly concurrency?: number | undefined;
+      readonly defaultTimeoutMs?: number | undefined;
+      readonly defaultConflictPolicy?: ConflictPolicy | undefined;
     }>();
     expectTypeOf(() => new NinjaQueue()).returns.toEqualTypeOf<NinjaQueue>();
     expectTypeOf(() => new NinjaQueue(optionsWithUndefined)).returns.toEqualTypeOf<NinjaQueue>();
@@ -92,11 +92,11 @@ describe("公開型の契約", () => {
       (context: TaskContext) => boolean | PromiseLike<boolean>
     >();
     expectTypeOf<AddTaskOptions>().toEqualTypeOf<{
-      name?: string | undefined;
-      signal?: AbortSignal | undefined;
-      priority?: number | undefined;
-      timeoutMs?: number | undefined;
-      conflictPolicy?: ConflictPolicy | undefined;
+      readonly name?: string | undefined;
+      readonly signal?: AbortSignal | undefined;
+      readonly priority?: number | undefined;
+      readonly timeoutMs?: number | undefined;
+      readonly conflictPolicy?: ConflictPolicy | undefined;
     }>();
   });
 
@@ -133,7 +133,7 @@ describe("公開型の契約", () => {
       readonly runningCount: number;
     }>();
     expectTypeOf<WaitOptions>().toEqualTypeOf<{
-      signal?: AbortSignal | undefined;
+      readonly signal?: AbortSignal | undefined;
     }>();
     expectTypeOf<WaitSummary>().toEqualTypeOf<{
       readonly total: number;
