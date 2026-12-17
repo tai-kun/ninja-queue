@@ -1,6 +1,6 @@
 import { mergeConfig, defineConfig } from "vite-plus";
 
-import { nodeTestConfig } from "../../../.config/package-vite-configs.ts";
+import { nodeTestConfig } from "../../../.config/vite.pkg.configs.ts";
 
 export default defineConfig(
   mergeConfig(nodeTestConfig(import.meta.dirname), {

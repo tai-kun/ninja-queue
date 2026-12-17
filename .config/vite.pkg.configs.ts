@@ -39,11 +39,11 @@ function readTsconfig(filePath: string): RawTsconfig {
   try {
     json = JSON.parse(content);
   } catch (error) {
-    throw new Error(`Failed to parse tsconfig "${filePath}".`, { cause: error });
+    throw new Error(`tsconfig "${filePath}" の解析に失敗しました。`, { cause: error });
   }
 
   if (!isJsonObject(json)) {
-    throw new Error(`Invalid tsconfig "${filePath}": expected a JSON object.`);
+    throw new Error(`tsconfig "${filePath}" が不正です。JSON オブジェクトを指定してください。`);
   }
 
   return json;
@@ -65,7 +65,7 @@ function readExtendsList(filePath: string, content: RawTsconfig): string[] {
   }
 
   throw new Error(
-    `Invalid "extends" in tsconfig "${filePath}": expected a string or string array.`,
+    `tsconfig "${filePath}" の "extends" が不正です。文字列または文字列の配列を指定してください。`,
   );
 }
 
@@ -75,7 +75,7 @@ function readOwnTarget(filePath: string, content: RawTsconfig): string | undefin
     return undefined;
   }
   if (!isRawCompilerOptions(compilerOptions)) {
-    throw new Error(`Invalid "compilerOptions" in tsconfig "${filePath}".`);
+    throw new Error(`tsconfig "${filePath}" の "compilerOptions" が不正です。`);
   }
 
   const target = compilerOptions.target;
@@ -83,7 +83,7 @@ function readOwnTarget(filePath: string, content: RawTsconfig): string | undefin
     return undefined;
   }
   if (typeof target !== "string") {
-    throw new Error(`Invalid "compilerOptions.target" in tsconfig "${filePath}".`);
+    throw new Error(`tsconfig "${filePath}" の "compilerOptions.target" が不正です。`);
   }
 
   return target;
@@ -98,12 +98,12 @@ function resolveRelativeTsconfig(fromFile: string, specifier: string): string {
     }
   }
 
-  throw new Error(`Cannot resolve tsconfig "${specifier}" extended by "${fromFile}".`);
+  throw new Error(`"${fromFile}" が継承する tsconfig "${specifier}" を解決できません。`);
 }
 
 function resolveTargetFromFile(filePath: string, chain: readonly string[]): string | undefined {
   if (chain.includes(filePath)) {
-    throw new Error(`Circular tsconfig extends detected: ${[...chain, filePath].join(" -> ")}`);
+    throw new Error(`tsconfig の extends に循環があります: ${[...chain, filePath].join(" -> ")}`);
   }
 
   const content = readTsconfig(filePath);
@@ -132,12 +132,12 @@ function resolveTargetFromFile(filePath: string, chain: readonly string[]): stri
 function resolveTsconfigTarget(configDir: string): string {
   const startPath = resolve(configDir, "tsconfig.base.json");
   if (!existsSync(startPath)) {
-    throw new Error(`Cannot find tsconfig "${startPath}".`);
+    throw new Error(`tsconfig "${startPath}" が見つかりません。`);
   }
 
   const target = resolveTargetFromFile(startPath, []);
   if (target === undefined) {
-    throw new Error(`Cannot resolve "compilerOptions.target" from tsconfig "${startPath}".`);
+    throw new Error(`tsconfig "${startPath}" から "compilerOptions.target" を解決できません。`);
   }
 
   return target;
@@ -192,7 +192,7 @@ export function packConfig(configDir: string): UserConfig {
     format: ["esm"],
     outDir: "../dist",
     target,
-    tsconfig: "tsconfig.build.json",
+    tsconfig: "tsconfig.pack.json",
     sourcemap: true,
     fixedExtension: false,
   };

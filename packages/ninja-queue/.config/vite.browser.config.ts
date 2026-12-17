@@ -1,6 +1,6 @@
 import { mergeConfig, defineConfig } from "vite-plus";
 
-import { browserTestConfig } from "../../../.config/package-vite-configs.ts";
+import { browserTestConfig } from "../../../.config/vite.pkg.configs.ts";
 
 export default defineConfig(
   mergeConfig(browserTestConfig(import.meta.dirname), {

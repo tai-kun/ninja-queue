@@ -33,12 +33,11 @@ description = "スクリプトのテストを実行します。"
 run = "node --test scripts/tests/*.test.mjs"
 
 [tasks."test:check"]
-description = "ルートのフォーマット・lint・型チェック・スクリプトテスト・ワークフロー検証・シークレット検査・ライセンス監査・workspace 定義を検証します。"
+description = "ルートのフォーマット・lint・型チェック・スクリプトテスト・ワークフロー検証・シークレット検査・ライセンス監査・workspace 定義・スキルを検証します。"
 run = [
   "pnpm exec vp check",
   "pnpm exec tsc -b",
   { task = "test:scripts" },
-  "node scripts/check-skill-install.mjs",
   "actionlint",
   "zizmor --offline --min-severity medium .github/",
   "gitleaks git --redact --no-banner",
@@ -48,6 +47,7 @@ run = [
   "node scripts/check-vitest-consistency.mjs",
   "node scripts/sort-workspaces.mjs",
   "node scripts/check-workspaces.mjs",
+  "node scripts/check-skills.mjs",
 ]
 
 [tasks.check]

@@ -52,6 +52,11 @@ jobs:
         # 所有者が実行ユーザーと異なると Firefox が起動できないため、最初に揃える。
         run: chown -R "$(id -u):$(id -g)" "$HOME"
 
+      - name: "Git の安全なディレクトリーを設定"
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "${GITHUB_WORKSPACE:-$PWD}"
+
       - name: "mise をセットアップ"
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
 

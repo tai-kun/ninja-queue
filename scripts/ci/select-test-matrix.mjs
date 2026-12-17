@@ -41,6 +41,7 @@ const IGNORED_EXACT = new Set([
   "scripts/build-workspace-dependencies.mjs",
   "scripts/check-licenses.mjs",
   "scripts/check-osv.mjs",
+  "scripts/check-skills.mjs",
   "scripts/check-vitest-consistency.mjs",
   "scripts/check-workspaces.mjs",
   "scripts/ci/create-update-issue.mjs",
