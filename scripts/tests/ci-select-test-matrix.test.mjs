@@ -88,6 +88,8 @@ void describe("isIgnoredForPackages", () => {
     assert.strictEqual(isIgnoredForPackages("scripts/tests/foo.test.mjs"), true);
     assert.strictEqual(isIgnoredForPackages("scripts/ci/create-update-issue.mjs"), true);
     assert.strictEqual(isIgnoredForPackages("scripts/ci/install-playwright.mjs"), true);
+    assert.strictEqual(isIgnoredForPackages("scripts/check-skills.mjs"), true);
+    assert.strictEqual(isIgnoredForPackages("skills/foo/SKILL.md"), true);
     assert.strictEqual(isIgnoredForPackages(".github/workflows/release.yml"), true);
   });
 
@@ -413,6 +415,22 @@ void describe("buildMatrixOutputs", () => {
     assert.strictEqual(outputs.run_server_only_tests, "false");
     assert.strictEqual(outputs.run_browser_capable_tests, "false");
     assert.strictEqual(outputs.run_package, "false");
+    assert.deepStrictEqual(JSON.parse(outputs.package_directories), []);
+  });
+
+  void test("スキル定義のみ変更時は実行フラグをすべて false にする", () => {
+    const outputs = buildMatrixOutputs(
+      SAMPLE_ENTRIES,
+      ["skills/foo/SKILL.md"],
+      () => false,
+      "abc1234",
+    );
+
+    assert.strictEqual(outputs.run_server_only_tests, "false");
+    assert.strictEqual(outputs.run_browser_capable_tests, "false");
+    assert.strictEqual(outputs.run_package, "false");
+    assert.deepStrictEqual(JSON.parse(outputs.server_only_matrix), { package: [] });
+    assert.deepStrictEqual(JSON.parse(outputs.browser_capable_matrix), { package: [] });
     assert.deepStrictEqual(JSON.parse(outputs.package_directories), []);
   });
 
