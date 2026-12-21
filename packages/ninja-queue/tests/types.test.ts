@@ -311,8 +311,8 @@ describe("公開型の契約", () => {
       new TaskIgnoredError(message);
       // @ts-expect-error QueueClosedError はメッセージ引数を受け取れない。
       new QueueClosedError(message);
-      // @ts-expect-error NinjaQueueError の既定型はメッセージ引数を受け取れない。
-      new NinjaQueueError(message);
+      // @ts-expect-error メタ必須の NinjaQueueError はメッセージ引数のみでは生成できない。
+      new NinjaQueueError<{ readonly code: string }>(message);
     };
 
     // 検証
