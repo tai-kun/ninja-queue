@@ -80,9 +80,6 @@ importers:
       ninja-promise:
         specifier: 0.1.0
         version: 0.1.0
-      valibot:
-        specifier: '>=0.28.0 <2.0.0'
-        version: 1.6.0(typescript@7.1.2)
     devDependencies:
       '@vitest/browser-playwright':
         specifier: 'catalog:'
@@ -96,6 +93,9 @@ importers:
       playwright:
         specifier: 'catalog:'
         version: 1.66.1
+      valibot:
+        specifier: 1.6.0
+        version: 1.6.0(typescript@7.1.2)
       vite-plus:
         specifier: 'catalog:'
         version: 1.11.0(@arethetypeswrong/core@0.18.5)(@astrojs/compiler-rs@0.5.3)(@types/node@24.19.5)(@vitest/browser-playwright@5.1.2)(@vitest/browser-preview@5.1.2)(@vitest/browser@5.1.2)(@vitest/coverage-istanbul@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jiti@2.7.0)(playwright@1.66.1)(publint@0.3.25)(typescript@7.1.2)(vite@8.3.8(@types/node@24.19.5)(jiti@2.7.0)(yaml@2.9.1))(vitest@5.1.2)(yaml@2.9.1)

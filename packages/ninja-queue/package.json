@@ -44,14 +44,14 @@
   },
   "dependencies": {
     "i18n-error-base": "0.1.0",
-    "ninja-promise": "0.1.0",
-    "valibot": ">=0.28.0 <2.0.0"
+    "ninja-promise": "0.1.0"
   },
   "devDependencies": {
     "@vitest/browser-playwright": "catalog:",
     "@vitest/coverage-istanbul": "catalog:",
     "@vitest/coverage-v8": "catalog:",
     "playwright": "catalog:",
+    "valibot": "1.6.0",
     "vite-plus": "catalog:"
   },
   "engines": {
