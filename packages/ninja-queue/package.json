@@ -43,8 +43,8 @@
     "build": "vp -C .config pack"
   },
   "dependencies": {
-    "i18n-error-base": "0.0.8",
-    "ninja-promise": "0.0.5",
+    "i18n-error-base": "0.1.0",
+    "ninja-promise": "0.1.0",
     "valibot": ">=0.28.0 <2.0.0"
   },
   "devDependencies": {
