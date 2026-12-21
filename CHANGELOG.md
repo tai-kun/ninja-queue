@@ -1,5 +1,29 @@
 # Changelog
 
+## ninja-queue@0.1.1
+
+### バグ修正
+
+- 型表現を修正 ([26daaf6](https://github.com/tai-kun/ninja-queue/commit/26daaf6e4203379ccfc695107d3fd38ddd176994))
+
+### パフォーマンス改善
+
+- キュー処理を最適化しベンチマークと回帰テストを追加 ([0a8a220](https://github.com/tai-kun/ninja-queue/commit/0a8a2201382de844eba8f67a9fd1addb9e6b5ddb))
+
+### ドキュメント
+
+- wait() の述語例外と replace の枠保持の記述を修正 ([9f46358](https://github.com/tai-kun/ninja-queue/commit/9f4635883955fd71e5d8b99dd208e727a0edd594))
+
+### その他
+
+- 依存関係とツール・スキルを更新 (#2) ([a190410](https://github.com/tai-kun/ninja-queue/commit/a1904101d21a146b362d443a3c8ed776eb2545de))
+- 開発環境を最新の ts-template に刷新 ([bc5ae09](https://github.com/tai-kun/ninja-queue/commit/bc5ae09bfc8838f7f75900ec6ab07d910444f0d6))
+- ninja-queue のスキルと検証スクリプトを追加 ([95412f0](https://github.com/tai-kun/ninja-queue/commit/95412f0cc64eca05c674dd7fb6b879e67e813d48))
+- 開発環境を最新の ts-template に刷新 ([be66504](https://github.com/tai-kun/ninja-queue/commit/be66504722de5c9458f7d5630db287a9957a2c8d))
+- valibot の対応バージョンの範囲を広げる ([cf6e6f0](https://github.com/tai-kun/ninja-queue/commit/cf6e6f0eeb56bd40439ce958f540c8e548a95511))
+
+**Full Changelog**: https://github.com/tai-kun/ninja-queue/compare/ninja-queue@0.1.0...ninja-queue@0.1.1
+
 ## ninja-queue@0.1.0
 
 ### 新機能
