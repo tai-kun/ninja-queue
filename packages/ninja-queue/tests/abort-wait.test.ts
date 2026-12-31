@@ -490,6 +490,7 @@ describe("タイムアウト", () => {
     const queue = new NinjaQueue({
       maxHistory: 10,
       concurrency: 1,
+      defaultTimeoutMs: 100,
     });
     const blocker = createDeferred<string>();
     queue.add(() => blocker.promise, { name: "blocker" });
@@ -502,13 +503,12 @@ describe("タイムアウト", () => {
     });
     const promise = queue.add(fn, {
       name: "queued-timeout",
-      timeoutMs: 100,
     });
     const aborted = vi.fn();
     queue.on("task:aborted", aborted);
 
     // 実行
-    await vi.advanceTimersByTimeAsync(500);
+    await vi.advanceTimersByTimeAsync(50);
 
     // 検証
     expect(fn).not.toHaveBeenCalled();
@@ -519,7 +519,10 @@ describe("タイムアウト", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(fn).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(99);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(promise.status).toBe("pending");
+
+    await vi.advanceTimersByTimeAsync(49);
     expect(promise.status).toBe("pending");
 
     await vi.advanceTimersByTimeAsync(1);
@@ -538,7 +541,10 @@ describe("タイムアウト", () => {
   test("タイムアウトは TaskTimeoutError で拒否され timeoutMs を保持する", async ({ expect }) => {
     // 準備
     vi.useFakeTimers();
-    const queue = new NinjaQueue({ maxHistory: 10 });
+    const queue = new NinjaQueue({
+      maxHistory: 10,
+      defaultTimeoutMs: 250,
+    });
     const deferred = createDeferred<string>();
     let context!: TaskContext;
     const promise = queue.add(
@@ -548,7 +554,6 @@ describe("タイムアウト", () => {
       },
       {
         name: "timeout",
-        timeoutMs: 250,
       },
     );
     await vi.advanceTimersByTimeAsync(0);
@@ -572,52 +577,15 @@ describe("タイムアウト", () => {
     expect(findTask(queue, "timeout")?.status).toBe("aborted");
   });
 
-  test("defaultTimeoutMs をタスクごとの timeoutMs が上書きする", async ({ expect }) => {
-    // 準備
-    vi.useFakeTimers();
-    const queue = new NinjaQueue({ defaultTimeoutMs: 100 });
-    const defaultDeferred = createDeferred<string>();
-    const overrideDeferred = createDeferred<string>();
-    const defaultPromise = queue.add(() => defaultDeferred.promise, { name: "default" });
-    const overridePromise = queue.add(() => overrideDeferred.promise, {
-      name: "override",
-      timeoutMs: 500,
-    });
-    await vi.advanceTimersByTimeAsync(0);
-
-    // 実行
-    await vi.advanceTimersByTimeAsync(100);
-
-    // 検証
-    expect(defaultPromise.status).toBe("rejected");
-    expect(overridePromise.status).toBe("pending");
-    if (defaultPromise.status === "rejected") {
-      expect(defaultPromise.reason).toBeInstanceOf(TaskTimeoutError);
-      if (defaultPromise.reason instanceof TaskTimeoutError) {
-        expect(defaultPromise.reason.timeoutMs).toBe(100);
-      }
-    }
-
-    await vi.advanceTimersByTimeAsync(400);
-    expect(overridePromise.status).toBe("rejected");
-    if (overridePromise.status === "rejected") {
-      expect(overridePromise.reason).toBeInstanceOf(TaskTimeoutError);
-      if (overridePromise.reason instanceof TaskTimeoutError) {
-        expect(overridePromise.reason.timeoutMs).toBe(500);
-      }
-    }
-  });
-
   test("タイムアウト前に完了したタスクのタイマーは解除される", async ({ expect }) => {
     // 準備
     vi.useFakeTimers();
-    const queue = new NinjaQueue();
+    const queue = new NinjaQueue({ defaultTimeoutMs: 100 });
     const deferred = createDeferred<string>();
     const aborted = vi.fn();
     queue.on("task:aborted", aborted);
     const promise = queue.add(() => deferred.promise, {
       name: "fast",
-      timeoutMs: 100,
     });
     await vi.advanceTimersByTimeAsync(0);
 
@@ -637,21 +605,26 @@ describe("タイムアウト", () => {
     expect(aborted).not.toHaveBeenCalled();
   });
 
-  test("2**31 を超える timeoutMs でもオーバーフローせず正しい時刻にタイムアウトする", async ({
+  test("2**31 を超える defaultTimeoutMs でもオーバーフローせず正しい時刻にタイムアウトする", async ({
     expect,
   }) => {
     // 準備
     vi.useFakeTimers();
-    const queue = new NinjaQueue({ maxHistory: 10 });
+    const hugeQueue = new NinjaQueue({
+      maxHistory: 10,
+      defaultTimeoutMs: 2 ** 31,
+    });
+    const boundaryQueue = new NinjaQueue({
+      maxHistory: 10,
+      defaultTimeoutMs: 2 ** 31 - 1,
+    });
     const hugeDeferred = createDeferred<string>();
     const boundaryDeferred = createDeferred<string>();
-    const hugePromise = queue.add(() => hugeDeferred.promise, {
+    const hugePromise = hugeQueue.add(() => hugeDeferred.promise, {
       name: "huge",
-      timeoutMs: 2 ** 31,
     });
-    const boundaryPromise = queue.add(() => boundaryDeferred.promise, {
+    const boundaryPromise = boundaryQueue.add(() => boundaryDeferred.promise, {
       name: "boundary",
-      timeoutMs: 2 ** 31 - 1,
     });
     await vi.advanceTimersByTimeAsync(0);
 
@@ -678,14 +651,18 @@ describe("タイムアウト", () => {
     }
   });
 
-  test("timeoutMs: 2**32 でも 2 区間の再設定で正しい時刻にタイムアウトする", async ({ expect }) => {
+  test("defaultTimeoutMs: 2**32 でも 2 区間の再設定で正しい時刻にタイムアウトする", async ({
+    expect,
+  }) => {
     // 準備
     vi.useFakeTimers();
-    const queue = new NinjaQueue({ maxHistory: 10 });
+    const queue = new NinjaQueue({
+      maxHistory: 10,
+      defaultTimeoutMs: 2 ** 32,
+    });
     const deferred = createDeferred<string>();
     const promise = queue.add(() => deferred.promise, {
       name: "huge-32",
-      timeoutMs: 2 ** 32,
     });
     await vi.advanceTimersByTimeAsync(0);
 
@@ -713,13 +690,15 @@ describe("タイムアウト", () => {
   }) => {
     // 準備
     vi.useFakeTimers();
-    const queue = new NinjaQueue({ maxHistory: 10 });
+    const queue = new NinjaQueue({
+      maxHistory: 10,
+      defaultTimeoutMs: 2 ** 31,
+    });
     const deferred = createDeferred<string>();
     const aborted = vi.fn();
     queue.on("task:aborted", aborted);
     const promise = queue.add(() => deferred.promise, {
       name: "rearm",
-      timeoutMs: 2 ** 31,
     });
     await vi.advanceTimersByTimeAsync(0);
 
@@ -740,7 +719,7 @@ describe("タイムアウト", () => {
     expect(queue.getSnapshot().runningCount).toBe(0);
   });
 
-  test("timeoutMs: 0 のタスクは関数を呼ばずに TaskTimeoutError(0) で中断する", async ({
+  test("defaultTimeoutMs: 0 のタスクは関数を呼ばずに TaskTimeoutError(0) で中断する", async ({
     expect,
   }) => {
     // 準備
@@ -748,6 +727,7 @@ describe("タイムアウト", () => {
     const queue = new NinjaQueue({
       maxHistory: 10,
       concurrency: 1,
+      defaultTimeoutMs: 0,
     });
     const events: { name: string | undefined; type: string; status: string }[] = [];
     queue.on("task:start", (task) => {
@@ -776,7 +756,6 @@ describe("タイムアウト", () => {
     // 実行
     const zeroPromise = queue.add(zeroFn, {
       name: "zero",
-      timeoutMs: 0,
     });
     const nextFn = vi.fn(() => "next");
     const nextPromise = queue.add(nextFn, { name: "next" });
@@ -808,8 +787,11 @@ describe("タイムアウト", () => {
         status: "aborted",
       },
     ]);
-    expect(nextFn).toHaveBeenCalledTimes(1);
-    expect(nextPromise.status).toBe("fulfilled");
+    expect(nextFn).not.toHaveBeenCalled();
+    expect(nextPromise.status).toBe("rejected");
+    if (nextPromise.status === "rejected") {
+      expect(nextPromise.reason).toBeInstanceOf(TaskTimeoutError);
+    }
     expect(queue.getSnapshot().runningCount).toBe(0);
   });
 });
@@ -2099,7 +2081,7 @@ describe("複合 AbortSignal", () => {
     vi.useFakeTimers();
 
     try {
-      const queue = new NinjaQueue();
+      const queue = new NinjaQueue({ defaultTimeoutMs: 25 });
       const contexts = new Map<string, TaskContext>();
       const external = new AbortController();
       const externalDeferred = createDeferred<string>();
@@ -2121,7 +2103,6 @@ describe("複合 AbortSignal", () => {
         },
         {
           name: "timeout",
-          timeoutMs: 25,
         },
       );
       const queueDeferred = createDeferred<string>();

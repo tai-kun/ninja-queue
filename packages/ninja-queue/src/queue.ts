@@ -37,7 +37,6 @@ type TaskRecord = {
   readonly resolve: (value: unknown) => void;
   readonly priority: number;
   readonly createdAt: number;
-  readonly timeoutMs: number | undefined;
   readonly controller: AbortController;
   readonly externalSignal: AbortSignal | undefined;
 
@@ -347,12 +346,9 @@ export class NinjaQueue {
       throw new TypeError("fn must be a function");
     }
 
-    const { name, signal, priority = 0, timeoutMs, conflictPolicy } = options;
+    const { name, signal, priority = 0, conflictPolicy } = options;
 
     assertPriority(priority);
-    if (timeoutMs !== undefined) {
-      assertTimeout(timeoutMs);
-    }
     if (conflictPolicy !== undefined) {
       assertConflictPolicy(conflictPolicy);
     }
@@ -440,7 +436,6 @@ export class NinjaQueue {
         createdAt,
         heapIndex: -1,
         startedAt: undefined,
-        timeoutMs: timeoutMs ?? this.#defaultTimeoutMs,
         controller,
         finishedAt: undefined,
         abortRequested: false,
@@ -1384,7 +1379,7 @@ export class NinjaQueue {
     record.snapshot = undefined;
     this.#invalidate();
 
-    const timeoutMs = record.timeoutMs;
+    const timeoutMs = this.#defaultTimeoutMs;
 
     if (timeoutMs !== undefined && timeoutMs > 0) {
       this.#armTimeout(record, timeoutMs, timeoutMs);

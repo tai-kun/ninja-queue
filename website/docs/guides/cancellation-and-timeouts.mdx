@@ -1,6 +1,6 @@
 ---
 title: キャンセルとタイムアウト
-description: TaskPromise.cancel()、外部 AbortSignal の隔離、abort() / clearQueue()、timeoutMs、中断時の並列枠保持を解説します。
+description: TaskPromise.cancel()、外部 AbortSignal の隔離、abort() / clearQueue()、defaultTimeoutMs、中断時の並列枠保持を解説します。
 ---
 
 `ninja-queue` は、個別のタスクキャンセル、外部 `AbortSignal` の統合、マッチャーによる一括中断、およびタイムアウトをすべて一貫した中断モデルで扱います。
@@ -109,21 +109,18 @@ console.log(aborted); // 1
 
 ## タイムアウト [#timeouts]
 
-キュー全体の `defaultTimeoutMs`、またはタスク単位の `timeoutMs` をミリ秒で指定できます。タスク単位の `timeoutMs` が指定された場合は `defaultTimeoutMs` より優先されます。
+キュー全体の `defaultTimeoutMs` をミリ秒で指定できます。
 
 ```ts timeout.ts lineNumbers
 import { NinjaQueue, TaskTimeoutError } from "ninja-queue";
 
-const queue = new NinjaQueue({ defaultTimeoutMs: 5000 });
+const queue = new NinjaQueue({ defaultTimeoutMs: 50 });
 
-const fastTask = queue.add(
-  async ({ signal }) => {
-    await new Promise((_, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    });
-  },
-  { timeoutMs: 50 },
-);
+const fastTask = queue.add(async ({ signal }) => {
+  await new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+});
 
 try {
   await fastTask;
@@ -136,9 +133,9 @@ try {
 
 タイムアウトのタイマーはキューへの登録時ではなく、**タスクが `"running"` に遷移して実行が開始された時点**から計測されます。タイムアウトが発生すると `new TaskTimeoutError({ timeoutMs })` を理由としてタスクが中断され、`context.signal` も中断されます。
 
-### timeoutMs: 0 と長時間タイムアウト [#timeout-edge-cases]
+### defaultTimeoutMs: 0 と長時間タイムアウト [#timeout-edge-cases]
 
-- **`timeoutMs: 0` の場合**: `"task:start"` イベントの送出およびスナップショット配信の直後に、タスク関数 `fn` を呼び出す前に `new TaskTimeoutError({ timeoutMs: 0 })` で中断します（`fn` 自体は呼び出されません）。ただし、`"task:start"` リスナー内で別理由によりすでに中断されていた場合は、その先行した中断が優先されます。
+- **`defaultTimeoutMs: 0` の場合**: `"task:start"` イベントの送出およびスナップショット配信の直後に、タスク関数 `fn` を呼び出す前に `new TaskTimeoutError({ timeoutMs: 0 })` で中断します（`fn` 自体は呼び出されません）。ただし、`"task:start"` リスナー内で別理由によりすでに中断されていた場合は、その先行した中断が優先されます。
 - **`2^31 - 1` ms を超える長時間タイムアウト**: JavaScript の `setTimeout` は `2,147,483,647` ms（約 24.8 日）を超える遅延を指定するとオーバーフローして即時発火してしまいます。`ninja-queue` は残り時間を `2,147,483,647` ms 以下の区間へ分割してタイマーを再スケジュールするため、25 日以上のタイムアウトを指定しても正しく待機します。
 
 ## 中断時の並列枠保持 [#slot-retention]
@@ -180,4 +177,4 @@ console.log(await second); // "second-done"
 一方で、以下のケースではタスク関数 `fn` が一度も呼ばれていないため、中断と同時にスロットを即座に消費しない（または即座に解放される）動作になります。
 
 1. `"queued"` 状態で中断された場合（`cancel()`、`clearQueue()`、`abort()`、外部 `signal`、`replace`）。
-2. `"running"` に遷移した直後であっても、`timeoutMs: 0` または `"task:start"` リスナー内での中断によって `fn` 呼び出し前に中断された場合。
+2. `"running"` に遷移した直後であっても、`defaultTimeoutMs: 0` または `"task:start"` リスナー内での中断によって `fn` 呼び出し前に中断された場合。

@@ -75,7 +75,6 @@ describe("公開型の契約", () => {
         name: undefined,
         signal: undefined,
         priority: undefined,
-        timeoutMs: undefined,
         conflictPolicy: undefined,
       });
     const unionTask = () => queue.add<number | null>(() => null);
@@ -95,7 +94,6 @@ describe("公開型の契約", () => {
       readonly name?: string | undefined;
       readonly signal?: AbortSignal | undefined;
       readonly priority?: number | undefined;
-      readonly timeoutMs?: number | undefined;
       readonly conflictPolicy?: ConflictPolicy | undefined;
     }>();
   });

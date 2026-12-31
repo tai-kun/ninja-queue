@@ -1,6 +1,6 @@
 ---
 title: Cancellation and Timeouts
-description: Use TaskPromise.cancel(), external AbortSignal isolation, abort() / clearQueue(), timeoutMs (0ms and > 2^31-1ms), and slot retention.
+description: Use TaskPromise.cancel(), external AbortSignal isolation, abort() / clearQueue(), defaultTimeoutMs (0ms and > 2^31-1ms), and slot retention.
 ---
 
 `ninja-queue` unifies individual cancellation, external `AbortSignal` integration, bulk aborts, and timeouts under a single cancellation model.
@@ -109,21 +109,18 @@ console.log(aborted); // 1
 
 ## Timeouts [#timeouts]
 
-Configure a queue-wide `defaultTimeoutMs` or override it per task with `timeoutMs` (in milliseconds). When both are present, `timeoutMs` takes precedence.
+Configure a queue-wide timeout with `defaultTimeoutMs` (in milliseconds).
 
 ```ts timeout.ts lineNumbers
 import { NinjaQueue, TaskTimeoutError } from "ninja-queue";
 
-const queue = new NinjaQueue({ defaultTimeoutMs: 5000 });
+const queue = new NinjaQueue({ defaultTimeoutMs: 50 });
 
-const fastTask = queue.add(
-  async ({ signal }) => {
-    await new Promise((_, reject) => {
-      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    });
-  },
-  { timeoutMs: 50 },
-);
+const fastTask = queue.add(async ({ signal }) => {
+  await new Promise((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+});
 
 try {
   await fastTask;
@@ -138,7 +135,7 @@ The timeout countdown starts when the task enters the `"running"` state—not wh
 
 ### Zero Timeouts and Long Delays [#timeout-edge-cases]
 
-- **`timeoutMs: 0`**: Immediately after `"task:start"` is emitted and the snapshot is published, the task is aborted with `new TaskTimeoutError({ timeoutMs: 0 })` before `fn` is invoked (so `fn` never runs). If a `"task:start"` listener already aborted the task for another reason, that earlier reason wins.
+- **`defaultTimeoutMs: 0`**: Immediately after `"task:start"` is emitted and the snapshot is published, the task is aborted with `new TaskTimeoutError({ timeoutMs: 0 })` before `fn` is invoked (so `fn` never runs). If a `"task:start"` listener already aborted the task for another reason, that earlier reason wins.
 - **Delays exceeding `2^31 - 1` ms**: JavaScript's `setTimeout` overflows and fires immediately for delays above `2,147,483,647` ms (~24.8 days). `ninja-queue` chunks remaining time into intervals of at most `2,147,483,647` ms so multi-week timeouts fire accurately.
 
 ## Retaining Concurrency Slots on Abort [#slot-retention]
@@ -180,4 +177,4 @@ This behavior holds even when `maxHistory: 0`. The aborted task is removed from 
 Conversely, no slot is held when a task is aborted before `fn` is invoked:
 
 1. Aborted while `"queued"` (via `cancel()`, `clearQueue()`, `abort()`, external `signal`, or `"replace"`).
-2. Aborted right after entering `"running"` via `timeoutMs: 0` or inside a `"task:start"` listener before `fn` executes.
+2. Aborted right after entering `"running"` via `defaultTimeoutMs: 0` or inside a `"task:start"` listener before `fn` executes.

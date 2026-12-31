@@ -31,7 +31,7 @@ Once a task reaches a terminal status (`"fulfilled"`, `"rejected"`, or `"aborted
 ### Immutable Snapshots and Slot Management [#snapshots-and-slots]
 
 - **Immutable objects**: `QueueSnapshot`, its `tasks` array, each `TaskSnapshot`, and every `TaskContext` are frozen with `Object.freeze()`. `getSnapshot()` returns the exact same object reference as long as the state has not changed.
-- **Strict slot retention**: When an already-invoked `"running"` task is aborted (by `cancel()`, `abort()`, `timeoutMs`, etc.), its concurrency slot (`runningCount`) remains held until the underlying async function actually settles. This prevents background cleanup from exceeding your `concurrency` cap.
+- **Strict slot retention**: When an already-invoked `"running"` task is aborted (by `cancel()`, `abort()`, timeout, etc.), its concurrency slot (`runningCount`) remains held until the underlying async function actually settles. This prevents background cleanup from exceeding your `concurrency` cap.
 
 ## Guides [#guide-list]
 
@@ -40,7 +40,7 @@ Once a task reaches a terminal status (`"fulfilled"`, `"rejected"`, or `"aborted
     Learn about `concurrency`, `setConcurrency()`, `priority` and FIFO ordering, `autoStart` / `pause()` / `resume()`, and orthogonality with `close()` / `reopen()`.
   </Card>
   <Card title="Cancellation and Timeouts" href="/guides/cancellation-and-timeouts" icon="timer-off">
-    Understand `TaskPromise.cancel()`, external `AbortSignal` isolation, bulk aborts, `timeoutMs`, and slot retention.
+    Understand `TaskPromise.cancel()`, external `AbortSignal` isolation, bulk aborts, `defaultTimeoutMs`, and slot retention.
   </Card>
   <Card title="Conflict Policies" href="/guides/conflict-policies" icon="git-merge">
     Configure `"allow"`, `"replace"`, and `"ignore"` for named tasks and handle `TaskIgnoredError`.

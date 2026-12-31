@@ -22,7 +22,7 @@ classDiagram
 | --- | --- | --- | --- |
 | `NinjaQueueError` | `"NinjaQueueError"` | — | 基底クラス（メッセージを可変にする公開コンストラクターは持ちません）。すべてのキュー固有エラーの基底クラスです。 |
 | `TaskAbortedError` | `"TaskAbortedError"` | — | `(options?: ErrorOptions)`。既定のメッセージは `"Task was aborted"` です。`cancel()`、`abort()`、`abortAll()`、`clearQueue()`、`conflictPolicy: "replace"` で `reason` を省略したときの既定の拒否理由です。 |
-| `TaskTimeoutError` | `"TaskTimeoutError"` | `readonly timeoutMs: number` | `(args: TaskTimeoutErrorArgs)`。既定のメッセージは `` `Task timed out after ${timeoutMs}ms` `` になり、`timeoutMs` / `defaultTimeoutMs` によるタイムアウト発生時の拒否理由になります。 |
+| `TaskTimeoutError` | `"TaskTimeoutError"` | `readonly timeoutMs: number` | `(args: TaskTimeoutErrorArgs)`。既定のメッセージは `` `Task timed out after ${timeoutMs}ms` `` になり、`defaultTimeoutMs` によるタイムアウト発生時の拒否理由になります。 |
 | `TaskIgnoredError` | `"TaskIgnoredError"` | `readonly taskName: string` | `(args: TaskIgnoredErrorArgs)`。既定のメッセージは `` `Task "${taskName}" was ignored due to conflictPolicy: "ignore"` `` になり、`conflictPolicy: "ignore"` によってタスクがスキップされたときの拒否理由になります。 |
 | `QueueClosedError` | `"QueueClosedError"` | — | `(options?: ErrorOptions)`。既定のメッセージは `"Queue is closed"` です。`close()` により閉鎖中のキューへ `add()` でタスクを追加しようとしたときの拒否理由です。 |
 
@@ -83,7 +83,7 @@ function handleQueueError(error: unknown): void {
 | `concurrency` | `Infinity` または `1` 以上の整数 | `RangeError` |
 | `maxHistory` | `0` 以上の整数 | `RangeError` |
 | `priority`（`add()`） | `undefined` または有限数（`Number.isFinite(v)`） | `RangeError` |
-| `defaultTimeoutMs` / `timeoutMs` | `undefined` または `0` 以上の有限数（`Number.isFinite(v) && v >= 0`） | `RangeError` |
+| `defaultTimeoutMs` | `undefined` または `0` 以上の有限数（`Number.isFinite(v) && v >= 0`） | `RangeError` |
 | `defaultConflictPolicy` / `conflictPolicy` | `"allow"` \| `"replace"` \| `"ignore"` | `RangeError` |
 
 :::note
@@ -143,10 +143,6 @@ function handleQueueError(error: unknown): void {
       type: "[#add-priority]number",
       default: "0",
       description: "優先度です。有限数のみ有効で、数値が大きいほど先に実行され、同値の場合は FIFO 順になります（非有限数では RangeError が投げられます）。",
-    },
-    timeoutMs: {
-      type: "[#add-timeout-ms]number",
-      description: "このタスクのタイムアウト時間（ミリ秒）です。defaultTimeoutMs を上書きします。",
     },
     conflictPolicy: {
       type: '[#add-conflict-policy]"allow" | "replace" | "ignore"',

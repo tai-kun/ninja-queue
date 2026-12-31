@@ -20,11 +20,10 @@ npm i ninja-queue
 ```ts
 import { NinjaQueue } from "ninja-queue";
 
-const queue = new NinjaQueue({ concurrency: 2 });
+const queue = new NinjaQueue({ concurrency: 2, defaultTimeoutMs: 5000 });
 const task = queue.add(({ signal }) => fetch("https://example.com", { signal }), {
   name: "fetch-data",
   priority: 10,
-  timeoutMs: 5000,
 });
 const result = await task;
 console.log(result, queue.getSnapshot().tasks.length, await queue.waitAll());
@@ -58,14 +57,14 @@ console.log(result, queue.getSnapshot().tasks.length, await queue.waitAll());
 
 ### Timeouts
 
-- `timeoutMs` overrides `defaultTimeoutMs` (both must be finite numbers greater than or equal to `0`; invalid values throw `RangeError`). Counting starts when the task enters `"running"`, and the task and `context.signal` are aborted with `new TaskTimeoutError({ timeoutMs })` (the timer is cleared on completion).
-- With `timeoutMs: 0`, after `"task:start"` and snapshot publishing, the task is aborted with `TaskTimeoutError` (`timeoutMs: 0`) before `fn` runs (an earlier abort inside `"task:start"` takes precedence).
+- `defaultTimeoutMs` sets the queue-wide timeout (a finite number greater than or equal to `0`; invalid values throw `RangeError` in the constructor). Counting starts when the task enters `"running"`, and the task and `context.signal` are aborted with `new TaskTimeoutError({ timeoutMs })` (the timer is cleared on completion).
+- With `defaultTimeoutMs: 0`, after `"task:start"` and snapshot publishing, the task is aborted with `TaskTimeoutError` (`timeoutMs: 0`) before `fn` runs (an earlier abort inside `"task:start"` takes precedence).
 - Timeouts exceeding `2^31 - 1` ms (`2,147,483,647` ms) are rescheduled in chunks of at most `2,147,483,647` ms to avoid `setTimeout` overflow.
 
 ### Slot retention after abort
 
 - Aborting a running task after `fn` has been invoked makes the `TaskPromise` reject immediately with the abort reason and the snapshot becomes `"aborted"`, but the `runningCount` slot is retained until the processing in `fn` settles. Even with `maxHistory: 0`, the task merely disappears from `tasks`, while `runningCount > 0` and `isIdle: false` remain.
-- On settlement, the slot is released and subsequent tasks start; even if the task rejects later, the abort reason is preserved. Aborting while `"queued"`, or aborting a `"running"` task before `fn` is invoked (`timeoutMs: 0`, inside `"task:start"`), does not retain a slot.
+- On settlement, the slot is released and subsequent tasks start; even if the task rejects later, the abort reason is preserved. Aborting while `"queued"`, or aborting a `"running"` task before `fn` is invoked (`defaultTimeoutMs: 0`, inside `"task:start"`), does not retain a slot.
 
 ## Conflict Policies
 
@@ -115,7 +114,7 @@ All errors are subclasses of `NinjaQueueError` (extending `Error` / `I18nErrorBa
 
 ### Validation and rejected `TaskPromise`
 
-- The constructor synchronously throws `RangeError` for an invalid `concurrency` (anything other than `Infinity` or an integer `>= 1`), `maxHistory` (anything other than an integer `>= 0`), `defaultTimeoutMs` (anything other than a finite number `>= 0`), or `defaultConflictPolicy` (anything other than the 3 policies), and `setConcurrency()` behaves the same. `add()` throws `TypeError` for a non-function `fn`, and `RangeError` for a non-finite `priority`, negative or non-finite `timeoutMs`, or invalid `conflictPolicy`. Validation runs before the closed and pre-aborted checks and does not change state. `abort()` / `wait()` synchronously throw `TypeError` when `matcher` is not a string, `RegExp`, or function.
+- The constructor synchronously throws `RangeError` for an invalid `concurrency` (anything other than `Infinity` or an integer `>= 1`), `maxHistory` (anything other than an integer `>= 0`), `defaultTimeoutMs` (anything other than a finite number `>= 0`), or `defaultConflictPolicy` (anything other than the 3 policies), and `setConcurrency()` behaves the same. `add()` throws `TypeError` for a non-function `fn`, and `RangeError` for a non-finite `priority` or invalid `conflictPolicy`. Validation runs before the closed and pre-aborted checks and does not change state. `abort()` / `wait()` synchronously throw `TypeError` when `matcher` is not a string, `RegExp`, or function.
 - Validation errors and predicate exceptions are thrown synchronously. However, if `WaitOptions.signal` is aborted while `wait()` is evaluating the predicate, the wait promise rejects with `signal.reason` and the predicate exception does not propagate. On the other hand, rejections of `add()` due to a closed queue, a pre-aborted `signal`, or `"ignore"` are not thrown; they return an already `"rejected"` `TaskPromise` (can be inspected synchronously via `promise.reason`).
 - `TaskPromise<T>` is based on `NinjaPromise<T>` and has no `.catch()` / `.finally()`; handle rejections with `try { await task } catch`, `task.then(undefined, onRejected)`, or `task.toPromise().catch(...)`. Unawaited rejections do not cause an unhandled rejection.
 
@@ -130,6 +129,6 @@ All errors are subclasses of `NinjaQueueError` (extending `Error` / `I18nErrorBa
 ## Testing and Verification Checklist
 
 - Basic operations (`add`, `TaskContext`, `TaskSnapshot`); `waitAll()` call-time tracking, immediate resolution for 0 tasks, `total: 0` after awaiting, exclusion of new tasks, and `WaitOptions.signal`; `concurrency` / `setConcurrency()` / `pause()` / `resume()` / `priority` and FIFO / orthogonality of `close()` / `reopen()` / correctness of `isPaused` and `isIdle`.
-- In each abort and timeout case, the reason on `context.signal` matches; an external abort after completion is harmless; with `timeoutMs: 0`, `fn` does not run; timeouts over `2^31 - 1` ms still fire correctly; after aborting a running task, `runningCount` is retained until settlement and `isIdle: false` even with `maxHistory: 0`.
+- In each abort and timeout case, the reason on `context.signal` matches; an external abort after completion is harmless; with `defaultTimeoutMs: 0`, `fn` does not run; timeouts over `2^31 - 1` ms still fire correctly; after aborting a running task, `runningCount` is retained until settlement and `isIdle: false` even with `maxHistory: 0`.
 - The three conflict policies, overrides, unnamed tasks using `"allow"`, no events and no-op `cancel()` for `"ignore"`, validation order, event order / signatures / deduplication / exception isolation / copy at emit time, reference identity and payload identity of frozen snapshots, `subscribe()` up to 100 passes, and completion-order eviction for `maxHistory` are correct.
 - The 5 error classes' properties / `cause` / `lang: "ja"` / `setErrorMessage`, validation `TypeError` / `RangeError`, synchronous throw vs rejected `TaskPromise`, and `TaskPromise` handling via `try/await` / `.then(undefined, onRejected)` / `.toPromise().catch(...)` with no unhandled rejection are correct.

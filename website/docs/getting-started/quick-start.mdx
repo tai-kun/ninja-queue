@@ -112,6 +112,7 @@ import { NinjaQueue, TaskTimeoutError } from "ninja-queue";
 const queue = new NinjaQueue({
   concurrency: 2,
   maxHistory: 20,
+  defaultTimeoutMs: 100,
 });
 
 const unsubscribe = queue.on("task:settled", (task) => {
@@ -140,7 +141,7 @@ const timedOut = queue.add(
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
   },
-  { name: "slow", timeoutMs: 20 },
+  { name: "slow" },
 );
 
 queue.close();

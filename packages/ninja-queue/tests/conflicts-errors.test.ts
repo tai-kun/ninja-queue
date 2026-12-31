@@ -992,41 +992,6 @@ describe("conflictPolicy と事前中断の順序", () => {
     await flushMicrotasks();
   });
 
-  test("事前中断でも不正な timeoutMs は同期的に RangeError を投げる", ({ expect }) => {
-    // 準備
-    const queue = new NinjaQueue();
-    const controller = new AbortController();
-    controller.abort("pre-aborted");
-    const fn = vi.fn(() => "should not run");
-
-    // 実行
-    let thrown: unknown;
-    try {
-      queue.add(fn, {
-        signal: controller.signal,
-        timeoutMs: -1,
-      });
-    } catch (error) {
-      thrown = error;
-    }
-
-    // 検証
-    expect(thrown).toBeInstanceOf(RangeError);
-    expect(fn).not.toHaveBeenCalled();
-    expect(queue.getSnapshot().tasks).toHaveLength(0);
-
-    const validPromise = queue.add(fn, {
-      name: "valid",
-      signal: controller.signal,
-      timeoutMs: 100,
-    });
-    expect(validPromise.status).toBe("rejected");
-    if (validPromise.status === "rejected") {
-      expect(validPromise.reason).toBe("pre-aborted");
-    }
-    expect(fn).not.toHaveBeenCalled();
-  });
-
   test("事前中断でも不正な conflictPolicy は同期的に RangeError を投げる", ({ expect }) => {
     // 準備
     const queue = new NinjaQueue();

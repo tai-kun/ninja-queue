@@ -30,8 +30,6 @@ export type AddTaskOptions = {
   readonly signal?: AbortSignal | undefined;
   /** [Document](https://tai-kun.github.io/ninja-queue/guides/errors-and-api/#add-priority) */
   readonly priority?: number | undefined;
-  /** [Document](https://tai-kun.github.io/ninja-queue/guides/errors-and-api/#add-timeout-ms) */
-  readonly timeoutMs?: number | undefined;
   /** [Document](https://tai-kun.github.io/ninja-queue/guides/errors-and-api/#add-conflict-policy) */
   readonly conflictPolicy?: ConflictPolicy | undefined;
 };

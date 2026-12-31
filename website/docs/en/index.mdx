@@ -39,7 +39,7 @@ Here is a minimal example that limits concurrency to `2` and runs prioritized an
 ```ts quick-start.ts lineNumbers
 import { NinjaQueue } from "ninja-queue";
 
-const queue = new NinjaQueue({ concurrency: 2 });
+const queue = new NinjaQueue({ concurrency: 2, defaultTimeoutMs: 5000 });
 
 const first = queue.add(
   async ({ signal }) => {
@@ -54,7 +54,7 @@ const second = queue.add(
     const response = await fetch("https://example.com/items/2", { signal });
     return response.status;
   },
-  { name: "fetch-2", timeoutMs: 5000 },
+  { name: "fetch-2" },
 );
 
 const [status1, status2] = await Promise.all([first, second]);

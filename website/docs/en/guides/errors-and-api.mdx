@@ -83,7 +83,7 @@ Passing invalid arguments or option values to the `NinjaQueue` constructor, `set
 | `concurrency` | `Infinity` or an integer `>= 1` | `RangeError` |
 | `maxHistory` | Integer `>= 0` | `RangeError` |
 | `priority` (`add()`) | `undefined` or finite number (`Number.isFinite(v)`) | `RangeError` |
-| `defaultTimeoutMs` / `timeoutMs` | `undefined` or finite number `>= 0` | `RangeError` |
+| `defaultTimeoutMs` | `undefined` or finite number `>= 0` | `RangeError` |
 | `defaultConflictPolicy` / `conflictPolicy` | `"allow"` \| `"replace"` \| `"ignore"` | `RangeError` |
 
 :::note
@@ -143,10 +143,6 @@ Per-task options passed to `queue.add(fn, options?)`.
       type: "[#add-priority]number",
       default: "0",
       description: "Execution priority. Must be a finite number (throws RangeError otherwise). Higher numbers run earlier; ties break in FIFO order.",
-    },
-    timeoutMs: {
-      type: "[#add-timeout-ms]number",
-      description: "Per-task timeout in milliseconds. Overrides defaultTimeoutMs.",
     },
     conflictPolicy: {
       type: '[#add-conflict-policy]"allow" | "replace" | "ignore"',

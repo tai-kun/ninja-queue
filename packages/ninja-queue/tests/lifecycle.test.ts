@@ -289,22 +289,6 @@ describe("コンストラクタとオプションの検証", () => {
     },
   );
 
-  test.for([-1, Number.NaN, Infinity])(
-    "add の timeoutMs に %s を指定すると RangeError を投げる",
-    (timeoutMs, { expect }) => {
-      // 準備
-      const queue = new NinjaQueue();
-
-      // 実行
-      const act = (): void => {
-        queue.add(() => 1, { timeoutMs });
-      };
-
-      // 検証
-      expect(act).toThrow(RangeError);
-    },
-  );
-
   test.for([Number.NaN, Infinity, -Infinity])(
     "add の priority に %s を指定すると RangeError を投げる",
     (priority, { expect }) => {
@@ -547,6 +531,7 @@ describe("ライフサイクルイベント", () => {
       const queue = new NinjaQueue({
         maxHistory: 5,
         concurrency: 1,
+        defaultTimeoutMs: 1000,
       });
       const taskFunction = vi.fn(() => 1);
       const nextFunction = vi.fn(() => 2);
@@ -565,7 +550,6 @@ describe("ライフサイクルイベント", () => {
       // 実行
       const victim = queue.add(taskFunction, {
         name: "victim",
-        timeoutMs: 1000,
       });
       const victimOutcome = settle(victim);
       const next = queue.add(nextFunction, { name: "next" });
@@ -1616,9 +1600,6 @@ describe("close と reopen", () => {
     const infPriority = (): void => {
       queue.add(() => 1, { priority: Infinity });
     };
-    const negTimeout = (): void => {
-      queue.add(() => 1, { timeoutMs: -1 });
-    };
     const invalidPolicy = (): void => {
       queue.add(() => 1, {
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- 実行時のバリデーションを検証するため、意図的に不正値を渡します。
@@ -1630,7 +1611,6 @@ describe("close と reopen", () => {
     expect(invalidFn).toThrow(TypeError);
     expect(nanPriority).toThrow(RangeError);
     expect(infPriority).toThrow(RangeError);
-    expect(negTimeout).toThrow(RangeError);
     expect(invalidPolicy).toThrow(RangeError);
   });
 
