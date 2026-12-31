@@ -43,8 +43,8 @@
     "build": "vp -C .config pack"
   },
   "dependencies": {
-    "i18n-error-base": "0.1.0",
-    "ninja-promise": "0.1.0"
+    "i18n-error-base": "^1.0.0",
+    "ninja-promise": "^1.0.0"
   },
   "devDependencies": {
     "@vitest/browser-playwright": "catalog:",
