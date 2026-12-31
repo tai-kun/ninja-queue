@@ -1,5 +1,17 @@
 # Changelog
 
+## ninja-queue@1.0.0
+
+### 新機能
+
+- AddTaskOptions から timeoutMs を廃止 ([c562489](https://github.com/tai-kun/ninja-queue/commit/c56248947af77f0bf99aa7cd2262df1329e0879d))
+
+### その他
+
+- 依存関係を更新 ([9717c36](https://github.com/tai-kun/ninja-queue/commit/9717c3676be8e1f089decb7da8d1dee423341ec6))
+
+**Full Changelog**: https://github.com/tai-kun/ninja-queue/compare/ninja-queue@0.1.1...ninja-queue@1.0.0
+
 ## ninja-queue@0.1.1
 
 ### バグ修正
