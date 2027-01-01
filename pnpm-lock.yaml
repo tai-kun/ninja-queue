@@ -63,8 +63,8 @@ importers:
         specifier: 0.3.25
         version: 0.3.25
       skills:
-        specifier: 1.12.2
-        version: 1.12.2
+        specifier: 1.13.0
+        version: 1.13.0
       typescript:
         specifier: 7.1.2
         version: 7.1.2
@@ -4258,8 +4258,8 @@ packages:
     resolution: {integrity: sha512-2WCqLdt12eN6ehLI50S2/ZxoowXU3DD1KVPRyVP0WEsFahrGZZmCdq1K59qjJljMRIDTwx1D9YaRK+hDneBUMg==}
     engines: {node: '>=20'}
 
-  skills@1.12.2:
-    resolution: {integrity: sha512-pXKuBx29GnNqtZcXRmb8tyHhk+IrV62UCLWG0ADeKcsEmlybkWjyy5LG9Lk+JOHBj8g8DmJDj/pKhh/tNoRbeQ==}
+  skills@1.13.0:
+    resolution: {integrity: sha512-posKYdR9BHXW1ky9DAbJgLNMYPP3YZObTmoGl+Ad0NrCll4qtXYBGXuDzYRk+5WuK6mQRyHuflYa25/6tXDbDQ==}
     engines: {node: '>=22.20.0'}
     hasBin: true
 
@@ -9262,7 +9262,7 @@ snapshots:
 
   sisteransi@2.0.0: {}
 
-  skills@1.12.2:
+  skills@1.13.0:
     dependencies:
       nostics: 1.4.0
       tar: 8.1.9
