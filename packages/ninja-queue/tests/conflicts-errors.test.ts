@@ -1149,3 +1149,206 @@ describe("エラークラス", () => {
     expect(typeof setErrorMessage).toBe("function");
   });
 });
+
+describe("引数検証メッセージ・スナップショット・ヒープ・購読の境界", () => {
+  test("不正引数に対する TypeError / RangeError メッセージを正確に返す", ({ expect }) => {
+    expect(() => new NinjaQueue({ concurrency: 0 })).toThrow(
+      "concurrency must be Infinity or an integer greater than or equal to 1",
+    );
+    expect(() => new NinjaQueue({ maxHistory: -1 })).toThrow(
+      "maxHistory must be an integer greater than or equal to 0",
+    );
+
+    const queue = new NinjaQueue();
+    expect(() => queue.setConcurrency(0)).toThrow(
+      "concurrency must be Infinity or an integer greater than or equal to 1",
+    );
+    expect(() => queue.add(async () => {}, { priority: Number.NaN })).toThrow(
+      "priority must be a finite number",
+    );
+    expect(() => new NinjaQueue({ defaultTimeoutMs: -1 })).toThrow(
+      "timeoutMs must be a finite number greater than or equal to 0",
+    );
+    expect(() =>
+      // @ts-expect-error テスト用に不正な conflictPolicy を渡す
+      queue.add(async () => {}, { conflictPolicy: "invalid" }),
+    ).toThrow('conflictPolicy must be one of "allow", "replace", or "ignore"');
+    expect(() =>
+      // @ts-expect-error テスト用に非関数を渡す
+      queue.add("not-a-fn"),
+    ).toThrow("fn must be a function");
+    expect(() =>
+      // @ts-expect-error テスト用に不正な matcher を渡す
+      queue.wait(123),
+    ).toThrow("matcher must be a string, RegExp, or predicate function");
+  });
+
+  test("タスクの cancel プロパティは列挙不可・書換不可・再構成可能である", async ({ expect }) => {
+    const queue = new NinjaQueue();
+    const task = queue.add(async () => 42);
+    const desc = Object.getOwnPropertyDescriptor(task, "cancel");
+
+    expect(desc?.enumerable).toBe(false);
+    expect(desc?.writable).toBe(false);
+    expect(desc?.configurable).toBe(true);
+    expect(await task).toBe(42);
+  });
+
+  test("setConcurrency はスナップショットキャッシュを無効化する", ({ expect }) => {
+    const queue = new NinjaQueue({ concurrency: 1 });
+    const before = queue.getSnapshot();
+    expect(before.concurrency).toBe(1);
+
+    queue.setConcurrency(3);
+    const after = queue.getSnapshot();
+    expect(after).not.toBe(before);
+    expect(after.concurrency).toBe(3);
+  });
+
+  test("タスク完了時にタイムアウトタイマーが確実に解除される", async ({ expect }) => {
+    vi.useFakeTimers();
+    try {
+      const queue = new NinjaQueue({ defaultTimeoutMs: 5000 });
+      const task = queue.add(async () => "ok");
+      expect(await task).toBe("ok");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("キュー中央の低優先度タスクを中断しても残りが厳密な優先度順に実行される", async ({
+    expect,
+  }) => {
+    const queue = new NinjaQueue({ concurrency: 1 });
+    let releaseBlocker!: () => void;
+    const blocker = queue.add(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseBlocker = resolve;
+        }),
+    );
+
+    const order: number[] = [];
+    const enqueue = (p: number) =>
+      queue.add(
+        async () => {
+          order.push(p);
+        },
+        { priority: p },
+      );
+
+    // ヒープ形状を作り、左部分木の低優先度要素を中断して末尾の高優先度要素の siftUp を誘発する
+    const t10 = enqueue(10);
+    const t5 = enqueue(5);
+    const t8 = enqueue(8);
+    const t1 = enqueue(1);
+    const t2 = enqueue(2);
+    const t7 = enqueue(7);
+    const t9 = enqueue(9);
+
+    expect(queue.getSnapshot().queuedCount).toBe(7);
+    t1.cancel("drop-1");
+    await expect(t1).rejects.toThrow();
+    expect(queue.getSnapshot().queuedCount).toBe(6);
+
+    releaseBlocker();
+    await Promise.all([blocker, t10, t5, t8, t2, t7, t9]);
+    expect(order).toStrictEqual([10, 9, 8, 7, 5, 2]);
+  });
+
+  test("複数購読者の例外隔離・途中解除と close 時の最終通知が機能する", async ({ expect }) => {
+    const queue = new NinjaQueue();
+    const seen: boolean[] = [];
+
+    const unsub1 = queue.subscribe(() => {
+      throw new Error("listener-1 boom");
+    });
+    const unsub2 = queue.subscribe((snap) => {
+      seen.push(snap.isClosed);
+    });
+
+    await queue.add(async () => "a");
+    expect(seen.length).toBeGreaterThan(0);
+
+    // close 時に 2 購読者がいても例外が他方を止めず closed=true が通知される
+    queue.close();
+    expect(seen.at(-1)).toBe(true);
+
+    unsub1();
+    unsub2();
+  });
+
+  test("単一購読者が close 時の最終通知で例外を投げても close が完走する", ({ expect }) => {
+    const queue = new NinjaQueue();
+    const unsub = queue.subscribe(() => {
+      throw new Error("final boom");
+    });
+
+    expect(() => queue.close()).not.toThrow();
+    expect(queue.getSnapshot().isClosed).toBe(true);
+    unsub();
+  });
+
+  test("wait の 0 件即時解決および predicate 例外時に signal リスナーが解除される", async ({
+    expect,
+  }) => {
+    const queue = new NinjaQueue();
+    const ctrl1 = new AbortController();
+    const removeSpy1 = vi.spyOn(ctrl1.signal, "removeEventListener");
+
+    const summary = await queue.wait("no-such-task", { signal: ctrl1.signal });
+    expect(summary.total).toBe(0);
+    expect(removeSpy1).toHaveBeenCalledTimes(1);
+
+    let release!: () => void;
+    const running = queue.add(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      { name: "job" },
+    );
+
+    const ctrl2 = new AbortController();
+    const removeSpy2 = vi.spyOn(ctrl2.signal, "removeEventListener");
+    expect(() =>
+      queue.wait(
+        () => {
+          throw new Error("predicate boom");
+        },
+        { signal: ctrl2.signal },
+      ),
+    ).toThrow("predicate boom");
+    expect(removeSpy2).toHaveBeenCalledTimes(1);
+
+    const waitAllPromise = queue.waitAll();
+    release();
+    const allSummary = await waitAllPromise;
+    await running;
+    expect(allSummary.total).toBe(1);
+    expect(allSummary.fulfilled).toBe(1);
+  });
+
+  test("task:start リスナー内で externalSignal が中断されるとタスクが即座に中断される", async ({
+    expect,
+  }) => {
+    const queue = new NinjaQueue();
+    const ctrl = new AbortController();
+    queue.on("task:start", () => {
+      ctrl.abort("abort-in-start");
+    });
+
+    let signalAbortedInFn = false;
+    const task = queue.add(
+      async (ctx) => {
+        signalAbortedInFn = ctx.signal.aborted;
+        return "done";
+      },
+      { signal: ctrl.signal },
+    );
+
+    await expect(task).rejects.toThrow();
+    expect(signalAbortedInFn).toBe(false);
+  });
+});
